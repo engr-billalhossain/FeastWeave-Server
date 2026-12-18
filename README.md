@@ -19,7 +19,7 @@ Open [the health endpoint](http://localhost:5000/api/v1/health) or run `curl htt
 
 ### Configuration
 
-Copy `.env.example` to `.env` to override the local defaults. Process variables take precedence. The server validates settings before opening the port.
+To override the local defaults, set the variables below in `.env` at the server repository root. Git ignores this local file. Process variables take precedence. The server validates settings before opening the port.
 
 | Variable        | Default                 | Accepted values                                                            |
 | --------------- | ----------------------- | -------------------------------------------------------------------------- |
