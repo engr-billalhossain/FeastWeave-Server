@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import { after, before, test } from "node:test";
-import type { Db } from "mongodb";
+import { ObjectId, type Db } from "mongodb";
 import { MongoMemoryReplSet } from "mongodb-memory-server-core";
 import { pino } from "pino";
 
@@ -10,6 +10,7 @@ import { createApp } from "../src/app.js";
 import { parseEnv } from "../src/config/env.js";
 import { connectDatabase } from "../src/db/connection.js";
 import { collection } from "../src/db/models.js";
+import { normalizeName } from "../src/db/names.js";
 import { setupDatabase } from "../src/db/schema.js";
 import { seedDevelopment } from "../src/db/seed.js";
 
@@ -96,6 +97,18 @@ test("categories filter published results before pricing, sorting and paging", a
   assert.equal(results.data[0]?.name, "Office lunch");
   for (const input of [
     "q[$ne]=x",
+    "q=a&q=b",
+    "q=" + "x".repeat(161),
+    "q=%00",
+    "sort=cheap",
+    "minPriceMinor=-1",
+    "maxPriceMinor=1.2",
+    "maxPriceMinor=9007199254740992",
+    "minPriceMinor[$gt]=1000",
+    "page=0",
+    "page=1000001",
+    "pageSize=51",
+    "pageSize=0",
     "featured=no",
     "pageSize=90",
     "page=1.3",
@@ -104,6 +117,70 @@ test("categories filter published results before pricing, sorting and paging", a
   ]) {
     assert.equal((await fetch(base + "/packages?" + input)).status, 422);
   }
+});
+
+test("marketplace filters the entire catalogue before paging, including ties and literal search", async () => {
+  const packages = collection(db, "packages");
+  const template = await packages.findOne({ name: "Office lunch" });
+  const banquet = await packages.findOne({ name: "Wedding feast" });
+  assert.ok(template && banquet);
+  const group = "Dinner [A]+ $special";
+  const rows = Array.from({ length: 31 }, (_, i) => {
+    const name = group + " " + i;
+    return {
+      ...template,
+      _id: new ObjectId(),
+      name,
+      normalizedName: normalizeName(name),
+      updatedAt: new Date("2026-01-01T00:00:00Z"),
+      unitPriceMinor: 10001n + BigInt(Math.floor(i / 3)),
+    };
+  });
+  const extra = rows[12]!;
+  await packages.insertMany([
+    ...rows,
+    { ...extra, _id: new ObjectId(), visibility: "Hidden" },
+    { ...extra, _id: new ObjectId(), available: false },
+    { ...extra, _id: new ObjectId(), categoryId: banquet.categoryId },
+    { ...extra, _id: new ObjectId(), name: "Brunch", normalizedName: "brunch" },
+  ]);
+
+  const query = new URLSearchParams({
+    categoryId: String(template.categoryId),
+    q: "  DINNER   [a]+ $special",
+    minPriceMinor: "10003",
+    maxPriceMinor: "10009",
+    pageSize: "8",
+  });
+  const expected = rows.slice(6, 27).map((item) => String(item._id));
+  for (const sort of ["priceAsc", "priceDesc"]) {
+    query.set("sort", sort);
+    const ids = [];
+    for (const page of [1, 2, 3, 4]) {
+      query.set("page", String(page));
+      const { data, meta } = await read("/packages?" + query);
+      assert.deepEqual(meta, { page, pageSize: 8, total: 21, totalPages: 3 });
+      assert.equal(data.length, [8, 8, 5, 0][page - 1]);
+      ids.push(...data.map((card) => card.id));
+    }
+    assert.deepEqual(ids, sort === "priceAsc" ? expected : [...expected].reverse());
+  }
+
+  const last = await read("/packages?q=" + encodeURIComponent(group + " 0"));
+  assert.deepEqual(
+    last.data.map((card) => card.id),
+    [String(rows[0]!._id)],
+  );
+  assert.equal((await read("/packages?q=.*")).meta.total, 0);
+  const reset = await read("/packages");
+  assert.deepEqual(reset.meta, { page: 1, pageSize: 12, total: 36, totalPages: 3 });
+  assert.deepEqual(
+    reset.data.slice(2, 5).map((item) => item.id),
+    rows
+      .slice(-3)
+      .reverse()
+      .map(({ _id }) => String(_id)),
+  );
 });
 
 test("only consented, published feedback tied to the paying customer can appear", async () => {

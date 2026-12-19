@@ -4,11 +4,20 @@ import { catalogueName, objectId } from "../catalogue/validation.js";
 
 const visibility = z.enum(["Public", "Hidden"]);
 const flag = z.enum(["true", "false"]).transform((value) => value === "true");
-const integer = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().nonnegative());
+const integer = z
+  .string()
+  .regex(/^\d{1,16}$/)
+  .transform(Number)
+  .pipe(z.int().nonnegative());
 const filters = {
   categoryId: objectId.optional(),
   featured: flag.optional(),
-  q: z.string().trim().max(160).optional(),
+  q: z
+    .string()
+    .max(160)
+    .trim()
+    .refine((value) => !value.includes("\0"))
+    .optional(),
   page: integer.pipe(z.number().min(1).max(1_000_000)).default(1),
   pageSize: integer.pipe(z.number().min(1).max(50)).default(12),
 };

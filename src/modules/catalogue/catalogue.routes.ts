@@ -100,9 +100,9 @@ export function catalogueRouter(db?: Db) {
         ...(maxPriceMinor !== undefined && { $lte: BigInt(maxPriceMinor) }),
       };
     }
-    const order = sort
-      ? { unitPriceMinor: sort === "priceAsc" ? 1 : -1, _id: 1 }
-      : { updatedAt: -1, _id: -1 };
+    // Reverse both fields so the same price index serves either direction.
+    const direction = sort === "priceDesc" ? -1 : 1;
+    const order = sort ? { unitPriceMinor: direction, _id: direction } : { updatedAt: -1, _id: -1 };
     const results = await collection(database(db), "packages")
       .aggregate<{ offers: Offer[]; counts: { total: number }[] }>([
         ...publicOffers(filter, order),

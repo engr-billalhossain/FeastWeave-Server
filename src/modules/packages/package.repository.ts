@@ -7,6 +7,7 @@ export function packageFilter({ q, categoryId, featured }: PublicSearch | Manage
   const filter: Filter<CateringPackage> = {};
   if (categoryId) filter.categoryId = categoryId;
   if (featured !== undefined) filter.featured = featured;
+  // Treat punctuation, MongoDB operators and regex metacharacters as literal text.
   if (q) {
     filter.$expr = {
       $gte: [{ $indexOfCP: ["$normalizedName", { $literal: normalizeName(q) }] }, 0],

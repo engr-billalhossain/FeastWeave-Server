@@ -24,6 +24,8 @@ const indexes: Record<keyof Collections, IndexDescription[]> = {
     { key: { businessId: 1, archivedAt: 1, updatedAt: -1, _id: -1 } },
     { key: { managerId: 1, archivedAt: 1, updatedAt: -1, _id: -1 } },
     { key: { categoryId: 1, archivedAt: 1 } },
+    { key: { updatedAt: -1, _id: -1 }, partialFilterExpression: published },
+    { key: { categoryId: 1, updatedAt: -1, _id: -1 }, partialFilterExpression: published },
     { key: { categoryId: 1, unitPriceMinor: 1, _id: 1 }, partialFilterExpression: publicIndex },
     { key: { unitPriceMinor: 1, _id: 1 }, partialFilterExpression: publicIndex },
     { key: { normalizedName: 1 }, partialFilterExpression: publicIndex },
@@ -82,6 +84,9 @@ const indexes: Record<keyof Collections, IndexDescription[]> = {
 };
 
 const names = Object.keys(validators) as (keyof Collections)[];
+// Atlas rejects listCollections filters that use $in (AtlasError 8000).
+// List once and filter by name in the driver instead.
+const nameSet = new Set<string>(names);
 
 // The original icon-only records predate slugs. Backfill before building the unique index.
 async function upgradeCategories(db: Db) {
@@ -103,7 +108,9 @@ async function upgradeCategories(db: Db) {
 
 // Only the setup command needs DDL privileges. Never enumerate and modify auth collections.
 export async function setupDatabase(db: Db) {
-  const existing = await db.listCollections({ name: { $in: names } }, { nameOnly: true }).toArray();
+  const existing = (await db.listCollections({}, { nameOnly: true }).toArray()).filter((entry) =>
+    nameSet.has(entry.name),
+  );
   for (const name of names) {
     const options = {
       validator: validators[name],
@@ -127,7 +134,9 @@ export async function setupDatabase(db: Db) {
 }
 
 export async function checkDatabase(db: Db) {
-  const info = await db.listCollections({ name: { $in: names } }, { nameOnly: false }).toArray();
+  const info = (await db.listCollections({}, { nameOnly: false }).toArray()).filter((entry) =>
+    nameSet.has(entry.name),
+  );
   for (const name of names) {
     const options = info.find((entry) => entry.name === name)?.options;
     if (
