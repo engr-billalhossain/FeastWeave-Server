@@ -1,6 +1,6 @@
 # FeastWeave Server
 
-The Express 5 and TypeScript API for [FeastWeave](https://github.com/engr-billalhossain/FeastWeave-Client). This first module checks whether the API can serve HTTP requests. It runs without a database or provider credentials.
+The Express 5 and TypeScript API for [FeastWeave](https://github.com/engr-billalhossain/FeastWeave-Client). The API exposes liveness and database readiness. The [MongoDB layer](src/db) implements catalogue storage, booking snapshots, payment attempts, reviews, notifications and audit logs. [Better Auth](src/modules/auth) runs on Express for email/password and Google sign-in. Booking HTTP routes and payment provider verification are separate work.
 
 ## Local development
 
@@ -8,8 +8,12 @@ Use Node.js 22.18 or later and npm. From this repository, run
 
 ```sh
 npm ci
-npm run dev
+npm run dev:local
 ```
+
+For a self-contained development environment, `dev:local` starts a loopback MongoDB replica set, applies the domain schema, and stores its data and a generated signing secret in the ignored `.local/` directory. This command always uses the local database, even when a MongoDB URI is configured. The first run downloads a MongoDB binary if needed. Keep this directory private. Use `npm run dev` instead for a separately configured database.
+
+Start the client on [localhost:3000](http://localhost:3000) and try [Register](http://localhost:3000/register) or [Login](http://localhost:3000/login). Use the exact configured hostname in the browser.
 
 Open [the health endpoint](http://localhost:5000/api/v1/health) or run `curl http://localhost:5000/health`. Both paths return HTTP 200 with the following JSON and an `X-Request-Id` header.
 
@@ -29,17 +33,85 @@ To override the local defaults, set the variables below in `.env` at the server 
 
 Credentialed CORS allows the configured origin. If you change the API port, update `NEXT_PUBLIC_API_URL` in the client and restart it.
 
+## Authentication
+
+Next.js proxies `/api/auth/*` to this API. The public application and its session cookies share one origin. Mount the [Express handler](https://better-auth.com/docs/integrations/express) before the general body parser. Keep the following settings in the **server** environment.
+
+| Variable                                   | Meaning                                                                                                                                                                                 |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CLIENT_ORIGIN`                            | Exact public client origin, including port if needed. Used for credentialed CORS, POST origin checks and OAuth return URLs.                                                             |
+| `BETTER_AUTH_URL`                          | Public origin for auth. Defaults to `CLIENT_ORIGIN`. Use the public Next.js origin with the supplied rewrite.                                                                           |
+| `BETTER_AUTH_SECRET`                       | Stable, high-entropy secret of at least 32 characters. Generate locally with `node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"` and store privately. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Set both to enable [Google OAuth](https://better-auth.com/docs/authentication/google). Without them, email/password remains available.                                                  |
+
+In Google Cloud, use a Web application client. Authorize the public web origin and the **exact** redirect URI `http://localhost:3000/api/auth/callback/google` in development or `https://<public-host>/api/auth/callback/google` in production. Restart Express after configuration. Production requires HTTPS for both origins, MongoDB and a stable secret shared across instances. Keep Google credentials, the auth secret and the database URI out of the Next.js environment.
+
+- For `npm run dev`, set MongoDB and `BETTER_AUTH_SECRET`. If either is missing in development the auth routes return 503. Liveness remains available.
+- Use the Better Auth client from the configured origin for POST `sign-up/email`, `sign-in/email`, `sign-in/social` and `sign-out` under `/api/auth`. POST bodies accept only allowlisted JSON fields. The browser returns from Google through GET `callback/google`.
+- GET `get-session` returns the display identity, expiration and current role, or null for anonymous requests. The server sets a seven-day HttpOnly SameSite=Lax cookie and refreshes it after a day of use. Secure cookies are mandatory in production. Logout revokes the database session.
+- A post-creation hook inserts a Customer profile for either provider. Existing roles and suspensions survive sign-in. A missing or inactive profile blocks access. Check for failed provisioning before repairing a missing profile by the verified Better Auth ID.
+- GET `token` issues a five-minute, session-bound API token for an active user. GET `jwks` publishes verification keys. Both use the [Better Auth JWT plugin](https://better-auth.com/docs/plugins/jwt).
+- `npm run test:db` exercises the actual provider callback with test-only Google token and key responses. A live consent check requires your own credentials.
+
+### Protected API requests
+
+Send `Authorization: Bearer <JWT>` on protected requests under `/api/v1`. The [verifier](src/modules/auth/access-token.ts) uses `jose` and reads the public JWKS directly from the plugin, so key rotation takes effect without a server restart. It pins EdDSA, the configured public auth origin and audience `feastweave-api`. It checks expiration, issued time, subject, session ID and authorization version.
+
+The [access middleware](src/middleware/access.ts) checks the live Better Auth session and its owner, looks up the user and profile, and rejects accounts that are inactive or missing. The profile supplies the current role. Invalid or revoked credentials and stale authorization versions return 401. Disabled accounts and forbidden roles return 403. Ownership filters run in MongoDB so missing records and records outside the authorized scope both return 404.
+
+| Route                                  | Access                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/me`                       | Active account. Returns display identity, profile ID, role, active status, version and assigned manager business summary. |
+| `GET /api/v1/management/packages/:id`  | Assigned manager or Admin. Returns the managed package details.                                                           |
+| `PATCH /api/v1/notifications/:id/read` | Recipient only, including for Admin. Send an empty body. Returns the original read time on subsequent requests.           |
+
+Run `npm run test:db` for the [integration tests](test/access.integration.ts). They use a temporary replica set and real Better Auth sessions, signing keys and HTTP endpoints.
+
+## MongoDB
+
+Set both variables in this server's ignored `.env` file. Use a transaction-capable deployment such as a local replica set named `rs0` or an Atlas replica set. For example, with a local replica set already initialized, use
+
+```dotenv
+MONGODB_URI=mongodb://127.0.0.1:27017/?replicaSet=rs0
+MONGODB_DB=feastweave_dev
+```
+
+`MONGODB_DB` explicitly selects the application database. Keep connection strings out of Next.js, logs and commits. Development and test can omit both settings for HTTP health checks. Production requires both.
+
+```sh
+npm run db:setup
+npm run db:seed
+npm run dev
+```
+
+- **Setup** creates collections, updates strict validators with `collMod` and creates missing indexes. It leaves Better Auth collections alone. Resolve conflicting indexes or invalid existing data before rollout. The API verifies schema and index definitions at startup without modifying them. For compiled deployments, run `node dist/db/cli.js setup` with setup privileges before `npm start`.
+- **Development seed** includes setup and uses insert-only upserts with fixed IDs in one transaction. It requires development or test mode and a database ending in `_dev`, `_development` or `_test`. The seven reference bookings use two managers, two customers, an admin, three packages and four sandbox attempts. Synthetic profile IDs and placeholder media exercise relationships without creating sign-in credentials or contacting a gateway.
+- **Readiness** at [GET /api/v1/ready](http://localhost:5000/api/v1/ready) pings MongoDB. It returns HTTP 503 with code `NOT_READY` when the database is unconfigured or unreachable. The two health routes remain independent.
+- **Verification** with `npm run test:db` starts an isolated single-member replica set on loopback. The first run downloads and caches a MongoDB binary unless `MONGOMS_SYSTEM_BINARY` points to a compatible local `mongod`. The tests never use your application URI.
+
+### Storage rules
+
+See the [relationships, indexes and recovery guide](https://github.com/engr-billalhossain/FeastWeave-Client/blob/main/docs/engineering/data-model.md). [Models](src/db/models.ts) use ObjectIds for domain references and a unique, opaque `profiles.userId` for a Better Auth user. The [Better Auth adapter](https://better-auth.com/docs/adapters/mongo) shares the connected database and client. It owns its collections, fields and indexes. Provision the required indexes or grant the adapter permission to create them. Confirm unique email and session token indexes before opening registration.
+
+- [Validators](src/db/validators.ts) and [indexes](src/db/schema.ts) enforce record shape, embedded menu bounds, exact BDT amounts, payment states and uniqueness. Domain collection handles read BSON longs as bigint. Convert bounded amounts to safe integer minor units before JSON serialization.
+- [Booking writes](src/db/bookings.ts) take a trusted profile separately from event input. Creation copies the current menu and prices. The only subsequent writes target state, history and payment fields. Use these operations for all changes. Database validation can check a resulting total but cannot compare an edited snapshot with its original.
+- [Payment writes](src/db/payments.ts) reserve the full balance for the owner of a completed booking. Only the caller receiving `created: true` may start checkout after commit. A server-side verifier supplies normalized evidence to `applyPaymentResult`. Unknown evidence keeps the attempt open. A failed attempt permits another key. Settlement survives refunds. Keep gateway calls outside transaction callbacks.
+- [Activity writes](src/db/activity.ts) record notices and audit entries with the change. Give the runtime account insert-only data access to `auditLogs` plus metadata inspection. Use a separate setup account for schema changes.
+
 ## Commands
 
-| Command                                   | Purpose                                                   |
-| ----------------------------------------- | --------------------------------------------------------- |
-| `npm run dev`                             | Run the API with file watching                            |
-| `npm run build`                           | Compile the server to `dist/`                             |
-| `npm start`                               | Run the compiled server after a build                     |
-| `npm test`                                | Run HTTP and configuration tests on temporary local ports |
-| `npm run typecheck`                       | Check the application and tests                           |
-| `npm run lint`                            | Run ESLint                                                |
-| `npm run format` / `npm run format:check` | Apply or check Prettier formatting                        |
+| Command                                   | Purpose                                                     |
+| ----------------------------------------- | ----------------------------------------------------------- |
+| `npm run dev`                             | Run the API with file watching                              |
+| `npm run build`                           | Compile the server to `dist/`                               |
+| `npm start`                               | Run the compiled server after a build                       |
+| `npm test`                                | Run HTTP and configuration tests on temporary local ports   |
+| `npm run test:db`                         | Run isolated MongoDB integration and concurrency tests      |
+| `npm run db:setup`                        | Install or refresh the domain validators and indexes        |
+| `npm run db:seed`                         | Initialize development data without replacing existing rows |
+| `npm run typecheck`                       | Check the application and tests                             |
+| `npm run lint`                            | Run ESLint                                                  |
+| `npm run format` / `npm run format:check` | Apply or check Prettier formatting                          |
 
 ## Adding a module
 

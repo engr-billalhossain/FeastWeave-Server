@@ -1,0 +1,279 @@
+import { createHash } from "node:crypto";
+import { MongoServerError, ObjectId, type Db } from "mongodb";
+import { z } from "zod";
+import { recordActivity, requireProfile } from "./activity.js";
+import { atomic } from "./connection.js";
+import {
+  collection,
+  type Booking,
+  type Business,
+  type Category,
+  type CateringPackage,
+  type EventDetails,
+  type Snapshot,
+  type Stage,
+} from "./models.js";
+import { published } from "./schema.js";
+
+export const idempotencyKey = z.string().trim().min(1).max(128);
+const eventSchema = z.strictObject({
+  packageId: z
+    .string()
+    .regex(/^[0-9a-fA-F]{24}$/)
+    .toLowerCase(),
+  packageVersion: z.int().positive(),
+  eventType: z.string().trim().min(1).max(100),
+  eventDate: z.iso.date(),
+  guestCount: z.int().min(1).max(2147483647),
+  venue: z.string().trim().min(1).max(500),
+  contact: z
+    .string()
+    .trim()
+    .regex(/^\+?[0-9][0-9 ()-]{5,30}[0-9]$/),
+  specialRequirements: z.string().trim().max(2000).default(""),
+});
+
+const localDay = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Dhaka",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+export function normalizeName(name: string) {
+  return name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
+export function snapshot(
+  offer: CateringPackage,
+  business: Business,
+  category: Category,
+  guests: number,
+): Snapshot {
+  if (
+    !business.authorized ||
+    !category.active ||
+    !offer.businessId.equals(business._id) ||
+    !offer.managerId.equals(business.managerId) ||
+    !offer.categoryId.equals(category._id) ||
+    offer.archivedAt ||
+    offer.visibility !== "Public" ||
+    offer.moderation !== "Allowed"
+  ) {
+    throw new Error("Offer unavailable.");
+  }
+  if (!Number.isSafeInteger(guests) || guests < offer.minGuests || guests < 1) {
+    throw new Error("Invalid guest count.");
+  }
+  const totalMinor = offer.unitPriceMinor * BigInt(guests);
+  if (totalMinor < 1n || totalMinor > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error("Invalid booking total.");
+  }
+  // Copy only accepted terms. A package document is never a booking update payload.
+  return {
+    packageVersion: offer.version,
+    businessName: business.name,
+    categoryId: category._id,
+    categoryName: category.name,
+    name: offer.name,
+    description: offer.description,
+    imageIds: [...offer.imageIds],
+    minGuests: offer.minGuests,
+    menu: offer.menu.map((item) => ({ ...item })),
+    additionalInfo: offer.additionalInfo,
+    unitPriceMinor: offer.unitPriceMinor,
+    currency: offer.currency,
+    totalMinor,
+  };
+}
+
+export function buildBooking(
+  _id: ObjectId,
+  customer: { profileId: ObjectId; name: string },
+  offer: CateringPackage,
+  business: Business,
+  category: Category,
+  event: EventDetails,
+  creationKey: string,
+  digest: string,
+  now: Date,
+): Booking {
+  return {
+    _id,
+    reference: "FW-" + _id.toHexString().toUpperCase(),
+    creationKey,
+    digest,
+    customerId: customer.profileId,
+    customerName: customer.name,
+    normalizedCustomerName: normalizeName(customer.name),
+    managerId: offer.managerId,
+    businessId: business._id,
+    packageId: offer._id,
+    ...event,
+    timeZone: "Asia/Dhaka",
+    snapshot: snapshot(offer, business, category, event.guestCount),
+    bookingStatus: "Pending",
+    paymentStatus: "Pending",
+    completedAt: null,
+    history: [{ actorId: customer.profileId, from: null, to: "Pending", at: now }],
+    activeAttemptId: null,
+    settledAttemptId: null,
+    paidAt: null,
+    refundedAt: null,
+    reconciliationRequired: false,
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function replay(existing: Booking, digest: string) {
+  if (existing.digest !== digest) throw new Error("Creation key already used with other input.");
+  return existing;
+}
+
+// customer is resolved from the authenticated principal, separately from the untrusted event.
+export async function createBooking(
+  db: Db,
+  customer: { profileId: ObjectId; name: string },
+  key: string,
+  input: unknown,
+  requestId: string,
+) {
+  const body = eventSchema.parse(input);
+  const { packageId, packageVersion, ...event } = body;
+  const digest = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+  const identity = { customerId: customer.profileId, creationKey: idempotencyKey.parse(key) };
+  const bookings = collection(db, "bookings");
+  const _id = new ObjectId();
+  try {
+    return await atomic(db, async (session) => {
+      await requireProfile(db, session, customer.profileId, "Customer");
+      const existing = await bookings.findOne(identity, { session });
+      if (existing) return replay(existing, digest);
+      const now = new Date();
+      if (event.eventDate <= localDay.format(now)) throw new Error("Expected a future event date.");
+
+      // A real write fences concurrent catalogue edits without changing the advertised version.
+      const offer = await collection(db, "packages").findOneAndUpdate(
+        { _id: new ObjectId(packageId), version: packageVersion, ...published },
+        { $set: { lastBookingId: _id } },
+        { session, returnDocument: "after" },
+      );
+      if (!offer) throw new Error("Offer unavailable or changed.");
+      await requireProfile(db, session, offer.managerId, "Manager");
+      const business = await collection(db, "businesses").findOne(
+        { _id: offer.businessId },
+        { session },
+      );
+      const category = await collection(db, "categories").findOne(
+        { _id: offer.categoryId },
+        { session },
+      );
+      if (!business || !category) throw new Error("Offer unavailable.");
+      const booking = buildBooking(
+        _id,
+        customer,
+        offer,
+        business,
+        category,
+        event,
+        identity.creationKey,
+        digest,
+        now,
+      );
+      await bookings.insertOne(booking, { session });
+      await recordActivity(db, session, booking, {
+        actorId: customer.profileId,
+        action: "Booking received",
+        requestId,
+      });
+      return booking;
+    });
+  } catch (error) {
+    // Distinct packages can race on the same customer/key without touching the same offer.
+    if (error instanceof MongoServerError && error.code === 11000) {
+      const winner = await bookings.findOne(identity);
+      if (winner) return replay(winner, digest);
+    }
+    throw error;
+  }
+}
+
+const previous: Record<Exclude<Stage, "Pending">, Stage> = {
+  Confirmed: "Pending",
+  Rejected: "Pending",
+  Cancelled: "Pending",
+  Preparation: "Confirmed",
+  "In Progress": "Preparation",
+  Completed: "In Progress",
+};
+
+export async function transitionBooking(
+  db: Db,
+  actorId: ObjectId,
+  bookingId: ObjectId,
+  version: number,
+  to: keyof typeof previous,
+  requestId: string,
+) {
+  if (!Object.hasOwn(previous, to)) throw new Error("Invalid transition.");
+  const from = previous[to];
+  const cancel = to === "Cancelled";
+  return atomic(db, async (session) => {
+    await requireProfile(db, session, actorId, cancel ? "Customer" : "Manager");
+    const at = new Date();
+    const booking = await collection(db, "bookings").findOneAndUpdate(
+      {
+        _id: bookingId,
+        version,
+        bookingStatus: from,
+        ...(cancel ? { customerId: actorId } : { managerId: actorId }),
+        ...(to === "In Progress" ? { eventDate: { $lte: localDay.format(at) } } : {}),
+      },
+      {
+        $set: {
+          bookingStatus: to,
+          updatedAt: at,
+          ...(to === "Completed" ? { completedAt: at } : {}),
+        },
+        $push: { history: { actorId, from, to, at } },
+        $inc: { version: 1 },
+      },
+      { session, returnDocument: "after" },
+    );
+    if (!booking) throw new Error("Booking state or ownership conflict.");
+    await recordActivity(db, session, booking, { actorId, action: "Booking " + to, requestId });
+    return booking;
+  });
+}
+
+const reviewSchema = z.strictObject({
+  rating: z.int().min(1).max(5),
+  feedback: z.string().trim().min(1).max(2000),
+  publishConsent: z.boolean(),
+});
+
+export async function addReview(db: Db, customerId: ObjectId, bookingId: ObjectId, input: unknown) {
+  const review = reviewSchema.parse(input);
+  return atomic(db, async (session) => {
+    await requireProfile(db, session, customerId, "Customer");
+    const booking = await collection(db, "bookings").findOne(
+      { _id: bookingId, customerId, bookingStatus: "Completed", paymentStatus: "Paid" },
+      { session },
+    );
+    if (!booking) throw new Error("Booking ineligible for review.");
+    return collection(db, "reviews").insertOne(
+      {
+        _id: new ObjectId(),
+        bookingId,
+        customerId,
+        packageId: booking.packageId,
+        ...review,
+        published: false,
+        createdAt: new Date(),
+      },
+      { session },
+    );
+  });
+}

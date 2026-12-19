@@ -129,3 +129,34 @@ test("unexpected errors are hidden behind a request ID", async (t) => {
     },
   });
 });
+
+test("production authentication requires secure origins, strong secrets and paired Google settings", () => {
+  const valid = {
+    NODE_ENV: "production",
+    CLIENT_ORIGIN: "https://feast.example",
+    BETTER_AUTH_SECRET: "a".repeat(40),
+    MONGODB_URI: "mongodb://localhost:27017",
+    MONGODB_DB: "feastweave",
+  };
+  assert.equal(parseEnv(valid).CLIENT_ORIGIN, valid.CLIENT_ORIGIN);
+  for (const override of [
+    { CLIENT_ORIGIN: "http://feast.example" },
+    { BETTER_AUTH_URL: "https://api.example/auth" },
+    { BETTER_AUTH_URL: "http://api.example" },
+    { BETTER_AUTH_SECRET: "short" },
+    { BETTER_AUTH_SECRET: undefined },
+    { GOOGLE_CLIENT_SECRET: "alone" },
+    { GOOGLE_CLIENT_ID: "alone" },
+  ])
+    assert.throws(() => parseEnv({ ...valid, ...override }));
+});
+
+test("an unconfigured development API fails closed for authentication", async (t) => {
+  const url = await listen(t);
+  const response = await fetch(url + "/api/auth/get-session");
+  assert.equal(response.status, 503);
+  assert.partialDeepStrictEqual(await response.json(), { code: "AUTH_UNAVAILABLE" });
+  const me = await fetch(url + "/api/v1/me");
+  assert.equal(me.status, 503);
+  assert.partialDeepStrictEqual(await me.json(), { error: { code: "AUTH_UNAVAILABLE" } });
+});

@@ -1,22 +1,41 @@
 import { existsSync } from "node:fs";
 import { loadEnvFile } from "node:process";
+import type { Db } from "mongodb";
 import { pino } from "pino";
 
 import { createApp } from "./app.js";
 import { parseEnv } from "./config/env.js";
+import { connectDatabase, databaseConfig } from "./db/connection.js";
+import { checkDatabase } from "./db/schema.js";
 
 if (existsSync(".env")) loadEnvFile();
 
 const env = parseEnv(process.env);
 const logger = pino({ base: { service: "feastweave-api", environment: env.NODE_ENV } });
-const app = createApp(env, logger);
 
-app.listen(env.PORT, (error) => {
-  if (error) {
-    logger.fatal({ error: error.message }, "Failed to start the API");
-    process.exitCode = 1;
-    return;
+let db: Db | undefined;
+try {
+  if (env.MONGODB_URI) {
+    db = await connectDatabase(databaseConfig(env));
+    await checkDatabase(db);
   }
+  const app = createApp(env, logger, db);
+  const server = app.listen(env.PORT, (error) => {
+    if (error) {
+      logger.fatal({ error: error.message }, "Failed to start the API");
+      process.exitCode = 1;
+      void db?.client.close();
+      return;
+    }
+    logger.info({ port: env.PORT, database: Boolean(db) }, "API listening");
+  });
 
-  logger.info({ port: env.PORT }, "API listening");
-});
+  const shutdown = () => server.close(() => void db?.client.close());
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+} catch {
+  await db?.client.close();
+  // Driver errors can include connection or document details.
+  logger.fatal("API startup failed. Check the database connection and run npm run db:setup.");
+  process.exitCode = 1;
+}

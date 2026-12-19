@@ -1,17 +1,52 @@
 import { z } from "zod";
 
-const envSchema = z.object({
-  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  PORT: z.string().regex(/^\d+$/).transform(Number).pipe(z.int().min(1).max(65535)).default(5000),
-  CLIENT_ORIGIN: z
-    .string()
-    .refine((value) => {
-      if (!URL.canParse(value)) return false;
-      const url = new URL(value);
-      return ["http:", "https:"].includes(url.protocol) && url.origin === value;
-    }, "Expected an HTTP(S) origin without a path or trailing slash")
-    .default("http://localhost:3000"),
-});
+const origin = z.string().refine((value) => {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return ["http:", "https:"].includes(url.protocol) && url.origin === value;
+}, "Expected an HTTP(S) origin without a path or trailing slash");
+
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    PORT: z.string().regex(/^\d+$/).transform(Number).pipe(z.int().min(1).max(65535)).default(5000),
+    CLIENT_ORIGIN: origin.default("http://localhost:3000"),
+    BETTER_AUTH_URL: origin.optional(),
+    BETTER_AUTH_SECRET: z.string().trim().min(32).optional(),
+    GOOGLE_CLIENT_ID: z.string().trim().min(1).optional(),
+    GOOGLE_CLIENT_SECRET: z.string().trim().min(1).optional(),
+    MONGODB_URI: z
+      .string()
+      .regex(/^mongodb(?:\+srv)?:\/\/\S+$/, "Expected a MongoDB URI")
+      .optional(),
+    MONGODB_DB: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{1,63}$/, "Invalid database name")
+      .refine(
+        (name) => !["admin", "config", "local"].includes(name.toLowerCase()),
+        "Reserved database",
+      )
+      .optional(),
+  })
+  .refine((env) => {
+    if (!env.MONGODB_URI && !env.MONGODB_DB) return env.NODE_ENV !== "production";
+    return Boolean(env.MONGODB_URI && env.MONGODB_DB);
+  }, "Set both MONGODB_URI and MONGODB_DB. They are required in production.")
+  .refine(
+    (env) => Boolean(env.GOOGLE_CLIENT_ID) === Boolean(env.GOOGLE_CLIENT_SECRET),
+    "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET together.",
+  )
+  .refine(
+    (env) => env.NODE_ENV !== "production" || Boolean(env.BETTER_AUTH_SECRET),
+    "BETTER_AUTH_SECRET is required in production.",
+  )
+  .refine(
+    (env) =>
+      env.NODE_ENV !== "production" ||
+      (env.CLIENT_ORIGIN.startsWith("https://") &&
+        (env.BETTER_AUTH_URL ?? env.CLIENT_ORIGIN).startsWith("https://")),
+    "Production CLIENT_ORIGIN and BETTER_AUTH_URL must use HTTPS.",
+  );
 
 export type Env = z.infer<typeof envSchema>;
 

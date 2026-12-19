@@ -1,13 +1,17 @@
 import cors from "cors";
 import express from "express";
+import type { Db } from "mongodb";
 import type { Logger } from "pino";
 
 import type { Env } from "./config/env.js";
-import { errorHandler, notFound } from "./middleware/error-handler.js";
+import { ApiError, errorHandler, notFound } from "./middleware/error-handler.js";
 import { requestLogger } from "./middleware/request-logger.js";
+import { mountAuth } from "./modules/auth/auth.routes.js";
+import { protectedRouter } from "./modules/auth/protected.routes.js";
+import { catalogueRouter } from "./modules/catalogue/catalogue.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
 
-export function createApp(env: Env, logger: Logger) {
+export function createApp(env: Env, logger: Logger, db?: Db) {
   const app = express();
   app.disable("x-powered-by");
   app.use(requestLogger(logger));
@@ -18,10 +22,26 @@ export function createApp(env: Env, logger: Logger) {
       exposedHeaders: ["X-Request-Id"],
     }),
   );
+  // Better Auth consumes the incoming request stream.
+  const auth = mountAuth(app, env, db);
   app.use(express.json({ limit: "100kb" }));
 
   app.use(["/api/v1/health", "/health"], healthRouter);
 
+  app.get("/api/v1/ready", async (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    const unavailable = new ApiError(503, "NOT_READY", "Database unavailable.");
+    if (!db) throw unavailable;
+    try {
+      await db.command({ ping: 1 }, { timeoutMS: 2000 });
+    } catch {
+      throw unavailable;
+    }
+    res.json({ data: { status: "ok" } });
+  });
+
+  app.use("/api/v1", catalogueRouter(db));
+  app.use("/api/v1", protectedRouter(env, auth, db));
   app.use(notFound);
   app.use(errorHandler);
   return app;

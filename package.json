@@ -8,17 +8,24 @@
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "dev:local": "tsx scripts/local.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",
+    "test:db": "tsx --test --test-concurrency=1 test/*.integration.ts",
+    "db:setup": "tsx src/db/cli.ts setup",
+    "db:seed": "tsx src/db/cli.ts seed",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
   "dependencies": {
+    "better-auth": "^1.7.31",
     "cors": "^2.8.6",
     "express": "^5.3.0",
+    "jose": "^6.3.1",
+    "mongodb": "^7.10.1",
     "nodemon": "^3.1.14",
     "pino": "^10.4.0",
     "zod": "^4.6.7"
@@ -29,6 +36,7 @@
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.8",
     "eslint": "^10.17.0",
+    "mongodb-memory-server-core": "^12.1.0",
     "prettier": "^3.10.3",
     "tsx": "^4.23.16",
     "typescript": "~6.0",
