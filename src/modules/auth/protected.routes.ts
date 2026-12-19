@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from "express";
 import type { Db } from "mongodb";
+import { z } from "zod";
 
 import type { Env } from "../../config/env.js";
 import { collection } from "../../db/models.js";
@@ -12,6 +13,13 @@ import {
 } from "../../middleware/access.js";
 import { ApiError } from "../../middleware/error-handler.js";
 import type { Auth } from "./auth.js";
+import { expectedVersion, parse } from "../bookings/booking.validation.js";
+
+const profileChanges = z.strictObject({
+  name: z.string().trim().min(2).max(80),
+  phone: z.string().trim().max(32),
+  address: z.string().trim().max(500),
+});
 
 const emptyBody: RequestHandler = (req, _res, next) => {
   if (
@@ -41,12 +49,54 @@ export function protectedRouter(env: Env, auth: Auth | null, db?: Db) {
         role: profile.role,
         active: profile.active,
         version: profile.version,
+        phone: profile.phone ?? "",
+        address: profile.address ?? "",
         business: business && {
           id: business._id,
           name: business.name,
           authorized: business.authorized,
           version: business.version,
         },
+      },
+    });
+  });
+
+  router.patch("/me", ...access, requireRole("Customer", "Manager"), async (req, res) => {
+    const { profile, user } = activePrincipal(res);
+    const fields = parse(profileChanges, req.body);
+    const version = expectedVersion(req);
+    const updated = await collection(db!, "profiles").findOneAndUpdate(
+      { _id: profile._id, role: profile.role, version },
+      {
+        $set: {
+          phone: fields.phone,
+          address: fields.address,
+          updatedAt: new Date(),
+        },
+        $inc: { version: 1 },
+      },
+      { returnDocument: "after" },
+    );
+    if (!updated)
+      throw new ApiError(412, "STALE_VERSION", "Your profile changed. Reload and try again.");
+    const { internalAdapter } = await auth!.$context;
+    const updatedUser = await internalAdapter.updateUser(user.id, {
+      name: fields.name,
+    });
+    res.json({
+      data: {
+        user: {
+          id: updatedUser.id,
+          name: updatedUser.name,
+          email: updatedUser.email,
+          image: updatedUser.image ?? null,
+        },
+        profileId: updated._id,
+        role: updated.role,
+        active: updated.active,
+        version: updated.version,
+        phone: updated.phone ?? "",
+        address: updated.address ?? "",
       },
     });
   });

@@ -25,6 +25,8 @@ export type Profile = RecordBase & {
   role: "Admin" | "Manager" | "Customer";
   active: boolean;
   authorizationVersion: number;
+  phone?: string;
+  address?: string;
 };
 
 export type Business = RecordBase & {
@@ -153,6 +155,7 @@ export type Transaction = RecordBase & {
   open: boolean;
   everSettled: boolean;
   providerReference: string | null;
+  checkoutUrl: string | null;
   method: string | null;
   reason: string | null;
   nextCheckAt: Date | null;

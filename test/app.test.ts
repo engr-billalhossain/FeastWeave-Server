@@ -29,6 +29,7 @@ test("configuration uses local defaults and rejects invalid settings", () => {
     NODE_ENV: "development",
     PORT: 5000,
     CLIENT_ORIGIN: "http://localhost:3000",
+    SSLCOMMERZ_ENVIRONMENT: "sandbox",
   });
   assert.equal(parseEnv({ PORT: "8080" }).PORT, 8080);
   for (const PORT of ["", "-1", "0", "1.5", "1e3", "65536", "invalid"]) {

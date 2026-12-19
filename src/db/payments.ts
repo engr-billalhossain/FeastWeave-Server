@@ -5,6 +5,16 @@ import { idempotencyKey } from "./bookings.js";
 import { atomic } from "./connection.js";
 import { collection, type Booking, type Transaction } from "./models.js";
 
+export class PaymentError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export function buildAttempt(
   _id: ObjectId,
   booking: Booking,
@@ -29,6 +39,7 @@ export function buildAttempt(
     open: true,
     everSettled: false,
     providerReference: null,
+    checkoutUrl: null,
     method: null,
     reason: null,
     verifiedAt: null,
@@ -57,13 +68,35 @@ export async function reservePayment(
     const existing = await attempts.findOne(intent, { session });
     if (existing) {
       if (!existing.customerId.equals(customerId) || existing.environment !== environment) {
-        throw new Error("Checkout key conflict.");
+        throw new PaymentError(409, "CHECKOUT_KEY_CONFLICT", "Checkout key conflict.");
       }
       return { created: false, attempt: existing };
     }
 
-    // This write serializes different keys for the same booking, including across API instances.
     const now = new Date();
+    const original = await collection(db, "bookings").findOne(
+      { _id: bookingId, customerId },
+      { session },
+    );
+    if (!original) throw new PaymentError(404, "BOOKING_NOT_FOUND", "Booking not found.");
+    if (
+      original.bookingStatus !== "Completed" ||
+      !["Pending", "Failed"].includes(original.paymentStatus) ||
+      original.activeAttemptId ||
+      original.settledAttemptId ||
+      original.reconciliationRequired
+    ) {
+      throw new PaymentError(409, "PAYMENT_UNAVAILABLE", "Booking unavailable for payment.");
+    }
+    if (original.snapshot.totalMinor < 1000n || original.snapshot.totalMinor > 50_000_000n) {
+      throw new PaymentError(
+        422,
+        "PAYMENT_AMOUNT_UNSUPPORTED",
+        "Booking amount is outside gateway limits.",
+      );
+    }
+
+    // The conditional write serializes different keys for the same booking across API instances.
     const booking = await collection(db, "bookings").findOneAndUpdate(
       {
         _id: bookingId,
@@ -80,7 +113,8 @@ export async function reservePayment(
       },
       { session, returnDocument: "after" },
     );
-    if (!booking) throw new Error("Booking unavailable for checkout.");
+    if (!booking)
+      throw new PaymentError(409, "PAYMENT_UNAVAILABLE", "Booking unavailable for payment.");
     const attempt = buildAttempt(attemptId, booking, intent.idempotencyKey, environment, now);
     await attempts.insertOne(attempt, { session });
     await recordActivity(db, session, booking, {
@@ -90,7 +124,29 @@ export async function reservePayment(
       attemptId,
     });
     return { created: true, attempt };
+  }).catch((error: unknown) => {
+    if (error instanceof MongoServerError && error.code === 11000 && error.keyPattern?.bookingId) {
+      throw new PaymentError(
+        409,
+        "PAYMENT_UNAVAILABLE",
+        "This booking already has an open payment.",
+      );
+    }
+    throw error;
   });
+}
+
+export async function saveCheckoutUrl(db: Db, attemptId: ObjectId, checkoutUrl: string) {
+  const updated = await collection(db, "transactions").findOneAndUpdate(
+    { _id: attemptId, open: true, phase: "reserved", checkoutUrl: null },
+    { $set: { checkoutUrl, updatedAt: new Date() }, $inc: { version: 1 } },
+    { returnDocument: "after" },
+  );
+  return updated;
+}
+
+export async function holdPaymentAttempt(db: Db, attemptId: ObjectId, requestId: string) {
+  return applyPaymentResult(db, attemptId, { status: "Unknown" }, requestId);
 }
 
 const facts = z.object({
@@ -143,6 +199,9 @@ export async function applyPaymentResult(
       const now = new Date();
       const active = attempt.open && booking.activeAttemptId?.equals(attemptId);
       const settled = attempt.everSettled && booking.settledAttemptId?.equals(attemptId);
+      const attemptFilter = { _id: attemptId, version: attempt.version };
+      const bookingFilter = { _id: booking._id, version: booking.version };
+      const options = { session, returnDocument: "after" as const };
 
       const matches =
         result.status !== "Unknown" &&
@@ -154,6 +213,39 @@ export async function applyPaymentResult(
         result.amountMinor === booking.snapshot.totalMinor &&
         result.currency === attempt.currency &&
         result.currency === booking.snapshot.currency;
+
+      if (booking.reconciliationRequired && !active && !settled) return attempt;
+      if (
+        result.status === "Unknown" &&
+        attempt.phase === "held" &&
+        !booking.reconciliationRequired
+      ) {
+        const deferred = await attempts.findOneAndUpdate(
+          attemptFilter,
+          {
+            $set: {
+              updatedAt: now,
+              nextCheckAt: new Date(now.getTime() + 300_000),
+            },
+            $inc: { version: 1 },
+          },
+          options,
+        );
+        if (!deferred) throw new Error("Payment state conflict.");
+        return deferred;
+      }
+      if (active && attempt.phase === "held" && !matches && !booking.reconciliationRequired) {
+        const deferred = await attempts.findOneAndUpdate(
+          attemptFilter,
+          {
+            $set: { updatedAt: now, nextCheckAt: new Date(now.getTime() + 300_000) },
+            $inc: { version: 1 },
+          },
+          options,
+        );
+        if (!deferred) throw new Error("Payment state conflict.");
+        return deferred;
+      }
 
       if (matches) {
         if (
@@ -178,9 +270,6 @@ export async function applyPaymentResult(
           attempt.status === "Paid" &&
           result.providerReference === attempt.providerReference
         : active && !booking.settledAttemptId;
-      const attemptFilter = { _id: attemptId, version: attempt.version };
-      const bookingFilter = { _id: booking._id, version: booking.version };
-      const options = { session, returnDocument: "after" as const };
 
       if (!matches || !eligible || booking.reconciliationRequired) {
         // An ambiguous open attempt stays reserved. A contradictory final result needs investigation.

@@ -209,10 +209,23 @@ export async function list(db: Db, profile: Profile, filters: BookingFilters) {
   }
   if (profile.role === "Manager" && filters.view === "requests") query.bookingStatus = "Pending";
   if (profile.role === "Manager" && filters.view === "events") {
-    query.bookingStatus = { $in: ["Confirmed", "Preparation", "In Progress", "Completed"] };
+    if (!filters.awaitingPayment) {
+      query.bookingStatus = filters.bookingStatus
+        ? filters.bookingStatus
+        : { $in: ["Confirmed", "Preparation", "In Progress", "Completed"] };
+    }
   }
-  if (filters.search && profile.role !== "Customer") {
-    query.normalizedCustomerName = { $regex: escaped(normalizeName(filters.search)) };
+  if (filters.search) {
+    if (profile.role === "Customer") {
+      const pattern = escaped(filters.search);
+      query.$or = [
+        { reference: { $regex: pattern, $options: "i" } },
+        { "snapshot.name": { $regex: pattern, $options: "i" } },
+        { eventType: { $regex: pattern, $options: "i" } },
+      ];
+    } else {
+      query.normalizedCustomerName = { $regex: escaped(normalizeName(filters.search)) };
+    }
   }
 
   const bookings = collection(db, "bookings");

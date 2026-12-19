@@ -89,13 +89,18 @@ const settled = {
 
 export const validators: Record<keyof Collections, Document> = {
   profiles: {
-    $jsonSchema: object<Collections["profiles"]>({
-      ...base,
-      userId: text(256),
-      role: { enum: ["Customer", "Manager", "Admin"] },
-      active: bool,
-      authorizationVersion: positive,
-    }),
+    $jsonSchema: object<Collections["profiles"]>(
+      {
+        ...base,
+        userId: text(256),
+        role: { enum: ["Customer", "Manager", "Admin"] },
+        active: bool,
+        authorizationVersion: positive,
+        phone: { bsonType: "string", maxLength: 32 },
+        address: { bsonType: "string", maxLength: 500 },
+      },
+      ["phone", "address"],
+    ),
   },
   businesses: {
     $jsonSchema: object<Collections["businesses"]>({
@@ -257,6 +262,7 @@ export const validators: Record<keyof Collections, Document> = {
       open: bool,
       everSettled: bool,
       providerReference: optionalText,
+      checkoutUrl: optionalText,
       method: optionalText,
       reason: optionalText,
       nextCheckAt: optionalDate,

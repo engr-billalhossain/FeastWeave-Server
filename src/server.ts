@@ -7,6 +7,7 @@ import { createApp } from "./app.js";
 import { parseEnv } from "./config/env.js";
 import { connectDatabase, databaseConfig } from "./db/connection.js";
 import { checkDatabase } from "./db/schema.js";
+import { reconcileDuePayments } from "./modules/payments/payment.reconciliation.js";
 
 if (existsSync(".env")) loadEnvFile();
 
@@ -20,6 +21,25 @@ try {
     await checkDatabase(db);
   }
   const app = createApp(env, logger, db);
+  const reconciliationTimer =
+    db && env.SSLCOMMERZ_STORE_ID && env.SSLCOMMERZ_STORE_PASSWORD
+      ? setInterval(() => {
+          void reconcileDuePayments(db!, env).catch((error: unknown) => {
+            logger.warn(
+              { errorName: error instanceof Error ? error.name : "UnknownError" },
+              "Payment reconciliation pass failed",
+            );
+          });
+        }, 60_000).unref()
+      : undefined;
+  if (reconciliationTimer) {
+    void reconcileDuePayments(db!, env).catch((error: unknown) => {
+      logger.warn(
+        { errorName: error instanceof Error ? error.name : "UnknownError" },
+        "Initial payment reconciliation pass failed",
+      );
+    });
+  }
   const server = app.listen(env.PORT, (error) => {
     if (error) {
       logger.fatal({ error: error.message }, "Failed to start the API");
@@ -30,7 +50,10 @@ try {
     logger.info({ port: env.PORT, database: Boolean(db) }, "API listening");
   });
 
-  const shutdown = () => server.close(() => void db?.client.close());
+  const shutdown = () => {
+    if (reconciliationTimer) clearInterval(reconciliationTimer);
+    server.close(() => void db?.client.close());
+  };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 } catch {

@@ -13,6 +13,7 @@ import { categoryRouter } from "./modules/categories/category.routes.js";
 import { bookingRouter } from "./modules/bookings/booking.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
 import { packageRouter } from "./modules/packages/package.routes.js";
+import { bookingCheckoutRouter, paymentRouter } from "./modules/payments/payment.routes.js";
 
 export function createApp(env: Env, logger: Logger, db?: Db) {
   const app = express();
@@ -30,6 +31,10 @@ export function createApp(env: Env, logger: Logger, db?: Db) {
   app.use(express.json({ limit: "100kb" }));
 
   app.use(["/api/v1/health", "/health"], healthRouter);
+  app.use(
+    "/api/v1/payments/sslcommerz",
+    express.urlencoded({ extended: false, limit: "10kb", parameterLimit: 50 }),
+  );
 
   app.get("/api/v1/ready", async (_req, res) => {
     res.set("Cache-Control", "no-store");
@@ -47,6 +52,8 @@ export function createApp(env: Env, logger: Logger, db?: Db) {
   app.use("/api/v1", categoryRouter(env, auth, db));
   app.use("/api/v1/management/packages", packageRouter(env, auth, db));
   app.use("/api/v1/bookings", bookingRouter(env, auth, db));
+  app.use("/api/v1/bookings", bookingCheckoutRouter(env, auth, db));
+  app.use("/api/v1/payments", paymentRouter(env, auth, db));
   app.use("/api/v1", protectedRouter(env, auth, db));
   app.use(notFound);
   app.use(errorHandler);

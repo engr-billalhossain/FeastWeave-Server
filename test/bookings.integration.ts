@@ -13,6 +13,7 @@ import { createApp } from "../src/app.js";
 import { parseEnv } from "../src/config/env.js";
 import { connectDatabase } from "../src/db/connection.js";
 import { collection } from "../src/db/models.js";
+import { buildAttempt } from "../src/db/payments.js";
 import { setupDatabase } from "../src/db/schema.js";
 import { seedDevelopment } from "../src/db/seed.js";
 
@@ -358,6 +359,7 @@ test("transitions follow the state machine and scope reads to the owning parties
 test("only the owning customer cancels a pending request", async () => {
   const customer = await register("CancelCustomer");
   const manager = await register("CancelManager");
+  const stranger = await register("CancelStranger");
   await collection(db, "profiles").updateOne(
     { _id: manager.profile._id },
     { $set: { role: "Manager" } },
@@ -411,4 +413,139 @@ test("only the owning customer cancels a pending request", async () => {
   )) as { bookingStatus: string; actions: string[] };
   assert.equal(cancelled.bookingStatus, "Cancelled");
   assert.deepEqual(cancelled.actions, []);
+  const ownSearch = z
+    .object({ data: z.array(z.object({ id: z.string() })), meta: z.object({ total: z.number() }) })
+    .parse(await (await api(customer.token, "/bookings?search=Family")).json());
+  assert.equal(ownSearch.meta.total, 1);
+  assert.equal(ownSearch.data[0]?.id, result.id);
+  const foreignSearch = z
+    .object({ data: z.array(z.unknown()), meta: z.object({ total: z.number() }) })
+    .parse(await (await api(stranger.token, "/bookings?search=Family")).json());
+  assert.equal(foreignSearch.meta.total, 0);
+});
+
+test("customers can update only their own profile with an expected version", async () => {
+  const customer = await register("ProfileOwner");
+  const stranger = await register("ProfileStranger");
+  const before = z
+    .object({
+      user: z.object({ id: z.string(), name: z.string() }),
+      version: z.number(),
+      phone: z.string(),
+      address: z.string(),
+    })
+    .parse(await data(await api(customer.token, "/me")));
+  assert.equal(before.version, 1);
+  assert.equal(before.phone, "");
+  assert.equal(before.address, "");
+
+  const patch = (token: string, version: number, body: object) =>
+    fetch(base + "/api/v1/me", {
+      method: "PATCH",
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json",
+        "If-Match": '"' + version + '"',
+      },
+      body: JSON.stringify(body),
+    });
+  const updatedResponse = await patch(customer.token, before.version, {
+    name: "Updated Profile",
+    phone: "+8801712345682",
+    address: "Updated address",
+  });
+  assert.equal(updatedResponse.status, 200);
+  const updated = z
+    .object({
+      user: z.object({ id: z.string(), name: z.string() }),
+      version: z.number(),
+      phone: z.string(),
+      address: z.string(),
+    })
+    .parse(await data(updatedResponse));
+  assert.equal(updated.user.name, "Updated Profile");
+  assert.equal(updated.phone, "+8801712345682");
+  assert.equal(updated.address, "Updated address");
+  assert.equal(updated.version, 2);
+
+  const stale = await patch(customer.token, before.version, {
+    name: "Stale Profile",
+    phone: "",
+    address: "",
+  });
+  assert.equal(stale.status, 412);
+  const strangerProfile = z
+    .object({ user: z.object({ name: z.string() }), phone: z.string() })
+    .parse(await data(await api(stranger.token, "/me")));
+  assert.equal(strangerProfile.user.name, "ProfileStranger");
+  assert.equal(strangerProfile.phone, "");
+  assert.equal(
+    (
+      await patch(stranger.token, 1, {
+        name: "Updated Profile",
+        phone: "",
+        address: "",
+        role: "Admin",
+      })
+    ).status,
+    422,
+  );
+});
+
+test("payment history and payment details are scoped to the authenticated customer", async () => {
+  const customer = await register("PaymentOwner");
+  const stranger = await register("PaymentStranger");
+  const manager = await register("PaymentManager");
+  await collection(db, "profiles").updateOne(
+    { _id: manager.profile._id },
+    { $set: { role: "Manager" } },
+  );
+  const offer = await collection(db, "packages").findOne({ name: "Wedding feast" });
+  assert.ok(offer);
+  await collection(db, "packages").updateOne(
+    { _id: offer._id },
+    { $set: { managerId: manager.profile._id, version: 3 } },
+  );
+  await collection(db, "businesses").updateOne(
+    { _id: offer.businessId },
+    { $set: { managerId: manager.profile._id } },
+  );
+  const created = (await data(
+    await api(
+      customer.token,
+      "/bookings",
+      {
+        packageId: offer._id.toHexString(),
+        packageVersion: 3,
+        eventType: "Wedding",
+        eventDate: localDay(),
+        guestCount: 20,
+        venue: "Payment Hall, Dhaka",
+        contact: "+8801712345683",
+        specialRequirements: "",
+      },
+      { "Idempotency-Key": "payment-history-test" },
+    ),
+  )) as { id: string };
+  const booking = await collection(db, "bookings").findOne({ _id: new ObjectId(created.id) });
+  assert.ok(booking);
+  const attempt = buildAttempt(new ObjectId(), booking, "history-test", "sandbox", new Date());
+  await collection(db, "transactions").insertOne(attempt);
+
+  const history = z
+    .object({
+      data: z.array(z.object({ id: z.string(), bookingId: z.string(), amountMinor: z.number() })),
+      meta: z.object({ total: z.number() }),
+    })
+    .parse(await (await api(customer.token, "/payments")).json());
+  assert.equal(history.meta.total, 1);
+  assert.equal(history.data[0]?.bookingId, created.id);
+  assert.equal(history.data[0]?.amountMinor, Number(booking.snapshot.totalMinor));
+
+  const strangerHistory = z
+    .object({ data: z.array(z.unknown()), meta: z.object({ total: z.number() }) })
+    .parse(await (await api(stranger.token, "/payments")).json());
+  assert.equal(strangerHistory.meta.total, 0);
+  assert.equal((await api(stranger.token, "/payments/" + attempt._id.toHexString())).status, 404);
+  assert.equal((await api(customer.token, "/payments/" + attempt._id.toHexString())).status, 200);
 });

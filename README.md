@@ -1,6 +1,6 @@
 # FeastWeave Server
 
-The Express 5 and TypeScript API for [FeastWeave](https://github.com/engr-billalhossain/FeastWeave-Client). The API exposes liveness and database readiness. The [MongoDB layer](src/db) implements catalogue storage, booking snapshots, payment attempts, reviews, notifications and audit logs. [Better Auth](src/modules/auth) runs on Express for email/password and Google sign-in. The [booking HTTP routes](#booking-requests) expose requests and state transitions. Payment provider verification remains separate work.
+The Express 5 and TypeScript API for [FeastWeave](https://github.com/engr-billalhossain/FeastWeave-Client). The API exposes liveness and database readiness. The [MongoDB layer](src/db) implements catalogue storage, immutable booking snapshots, payment attempts, reviews, notifications and audit logs. [Better Auth](src/modules/auth) runs on Express for email/password and Google sign-in. The [booking HTTP routes](#booking-requests) expose requests and state transitions. Sandbox SSLCOMMERZ checkout, IPN verification and reconciliation use the persistent payment ledger.
 
 ## Local development
 
@@ -25,13 +25,29 @@ Open [the health endpoint](http://localhost:5000/api/v1/health) or run `curl htt
 
 To override the local defaults, set the variables below in `.env` at the server repository root. Git ignores this local file. Process variables take precedence. The server validates settings before opening the port.
 
-| Variable        | Default                 | Accepted values                                                            |
-| --------------- | ----------------------- | -------------------------------------------------------------------------- |
-| `NODE_ENV`      | `development`           | `development`, `test`, `production`                                        |
-| `PORT`          | `5000`                  | Integer from 1 to 65535                                                    |
-| `CLIENT_ORIGIN` | `http://localhost:3000` | Exact HTTP or HTTPS origin of the client, without a path or trailing slash |
+| Variable                    | Default                 | Accepted values                                                            |
+| --------------------------- | ----------------------- | -------------------------------------------------------------------------- |
+| `NODE_ENV`                  | `development`           | `development`, `test`, `production`                                        |
+| `PORT`                      | `5000`                  | Integer from 1 to 65535                                                    |
+| `CLIENT_ORIGIN`             | `http://localhost:3000` | Exact HTTP or HTTPS origin of the client, without a path or trailing slash |
+| `API_PUBLIC_ORIGIN`         | unset                   | Public API origin used for gateway callbacks; HTTPS in production          |
+| `SSLCOMMERZ_ENVIRONMENT`    | `sandbox`               | `sandbox` or `live` (live mode is production-only)                         |
+| `SSLCOMMERZ_STORE_ID`       | unset                   | Server-side SSLCOMMERZ store ID                                            |
+| `SSLCOMMERZ_STORE_PASSWORD` | unset                   | Server-side SSLCOMMERZ store password                                      |
 
 Credentialed CORS allows the configured origin. If you change the API port, update `NEXT_PUBLIC_API_URL` in the client and restart it.
+
+### Sandbox payments
+
+Leave `SSLCOMMERZ_ENVIRONMENT=sandbox` while validating the integration. Put the sandbox store ID and password in this server's ignored `.env`; never add them to the client or browser variables. Set `API_PUBLIC_ORIGIN` to the API's public HTTPS origin (a secure development tunnel is needed for hosted callbacks; `localhost` is not reachable by SSLCOMMERZ). Configure the same IPN URL in the merchant account if required:
+
+```
+https://<public-api-host>/api/v1/payments/sslcommerz/ipn
+```
+
+Checkout accepts only an empty body and a customer idempotency key. The server reserves the authenticated owner's full immutable booking amount, initializes one hosted session, and allows only SSLCOMMERZ's sandbox host as the redirect destination. Success returns and IPN notifications are independently checked against the official validation API. Failure/cancellation redirects are not payment evidence; the server queries the merchant transaction and holds uncertain outcomes for scheduled reconciliation. The worker polls due open attempts once per minute and never closes a reservation based on a timeout.
+
+For manual verification, complete a booking through the Manager workflow, then initiate its full payment from the owning Customer account. Use only sandbox payment methods and test credentials from the SSLCOMMERZ account. Verify the customer sees Paid only after server validation and that the manager's Payment history shows the receipt and no outstanding balance. Retry the IPN to verify idempotency; forged status, amount, or return-URL fields must not change settlement. The client repository's [sandbox walkthrough](https://github.com/engr-billalhossain/FeastWeave-Client#sandbox-payment-verification) lists the paired UI checks.
 
 ## Authentication
 
@@ -59,13 +75,23 @@ Send `Authorization: Bearer <JWT>` on protected requests under `/api/v1`. The [v
 
 The [access middleware](src/middleware/access.ts) checks the live Better Auth session and its owner, looks up the user and profile, and rejects accounts that are inactive or missing. The profile supplies the current role. Invalid or revoked credentials and stale authorization versions return 401. Disabled accounts and forbidden roles return 403. Ownership filters run in MongoDB so missing records and records outside the authorized scope both return 404.
 
-| Route                                    | Access                                                                                                                    |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/me`                         | Active account. Returns display identity, profile ID, role, active status, version and assigned manager business summary. |
-| [Package management](#catering-packages) | Managers manage their own offers. Admins can inspect packages across businesses.                                          |
-| `PATCH /api/v1/notifications/:id/read`   | Recipient only, including for Admin. Send an empty body. Returns the original read time on subsequent requests.           |
+| Route                                       | Access                                                                                                                                    |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/me`                            | Active account. Returns display identity, profile ID, role, active status, version, phone, address and assigned manager business summary. |
+| `PATCH /api/v1/me`                          | Own Customer or Manager profile. Requires `If-Match`; updates name through Better Auth and saves phone/address.                           |
+| `GET /api/v1/bookings`                      | Customer's bookings only; supports scoped search and status filters.                                                                      |
+| `GET /api/v1/bookings/:id`                  | Customer's own booking, assigned Manager's booking or Admin read. Foreign records return 404.                                             |
+| `POST /api/v1/bookings/:id/cancel`          | Owning Customer only, Pending state and current `If-Match` version.                                                                       |
+| `POST /api/v1/bookings/:id/checkout`        | Owning Customer only, Completed unpaid booking, empty body and `Idempotency-Key`; amount comes from the immutable snapshot.               |
+| `GET /api/v1/payments`                      | Own Customer attempts, assigned Manager attempts or Admin read, with scoped filters and pagination.                                       |
+| `GET /api/v1/payments/:id`                  | Payment detail within the same customer/manager scope; foreign records return 404.                                                        |
+| `GET /api/v1/payments/summary`              | Manager/Admin only; verified gross, refunds, successful count and completed unpaid balances.                                              |
+| `POST /api/v1/payments/sslcommerz/ipn`      | Public provider notification; persist and independently validate before acknowledging.                                                    |
+| `POST /api/v1/payments/sslcommerz/:outcome` | Public `success`, `failure` or `cancel` return; fixed 303 to the client, with no settlement based on posted fields.                       |
+| [Package management](#catering-packages)    | Managers manage their own offers. Admins can inspect packages across businesses.                                                          |
+| `PATCH /api/v1/notifications/:id/read`      | Recipient only, including for Admin. Send an empty body. Returns the original read time on subsequent requests.                           |
 
-Run `npm run test:db` for the [integration tests](test/access.integration.ts). They use a temporary replica set and real Better Auth sessions, signing keys and HTTP endpoints.
+Run `npm run test:db` for the [integration tests](test/access.integration.ts). They use a temporary replica set and real Better Auth sessions, signing keys and HTTP endpoints. Profile changes use `If-Match`, and booking/payment filters and details keep the authenticated party's ownership scope in the database query.
 
 ### Catering packages
 

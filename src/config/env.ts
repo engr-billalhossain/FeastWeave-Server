@@ -11,8 +11,12 @@ const envSchema = z
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     PORT: z.string().regex(/^\d+$/).transform(Number).pipe(z.int().min(1).max(65535)).default(5000),
     CLIENT_ORIGIN: origin.default("http://localhost:3000"),
+    API_PUBLIC_ORIGIN: origin.optional(),
     BETTER_AUTH_URL: origin.optional(),
     BETTER_AUTH_SECRET: z.string().trim().min(32).optional(),
+    SSLCOMMERZ_ENVIRONMENT: z.enum(["sandbox", "live"]).default("sandbox"),
+    SSLCOMMERZ_STORE_ID: z.string().trim().min(1).max(30).optional(),
+    SSLCOMMERZ_STORE_PASSWORD: z.string().trim().min(1).max(30).optional(),
     GOOGLE_CLIENT_ID: z.string().trim().min(1).optional(),
     GOOGLE_CLIENT_SECRET: z.string().trim().min(1).optional(),
     MONGODB_URI: z
@@ -35,6 +39,21 @@ const envSchema = z
   .refine(
     (env) => Boolean(env.GOOGLE_CLIENT_ID) === Boolean(env.GOOGLE_CLIENT_SECRET),
     "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET together.",
+  )
+  .refine(
+    (env) => Boolean(env.SSLCOMMERZ_STORE_ID) === Boolean(env.SSLCOMMERZ_STORE_PASSWORD),
+    "Set SSLCOMMERZ_STORE_ID and SSLCOMMERZ_STORE_PASSWORD together.",
+  )
+  .refine(
+    (env) => env.SSLCOMMERZ_ENVIRONMENT !== "live" || env.NODE_ENV === "production",
+    "SSLCOMMERZ live mode is only available in production.",
+  )
+  .refine(
+    (env) =>
+      env.NODE_ENV !== "production" ||
+      !env.SSLCOMMERZ_STORE_ID ||
+      Boolean(env.API_PUBLIC_ORIGIN?.startsWith("https://")),
+    "API_PUBLIC_ORIGIN must use HTTPS when SSLCOMMERZ is enabled in production.",
   )
   .refine(
     (env) => env.NODE_ENV !== "production" || Boolean(env.BETTER_AUTH_SECRET),
