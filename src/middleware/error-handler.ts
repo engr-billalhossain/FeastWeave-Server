@@ -5,6 +5,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly fields?: Record<string, string[]>,
   ) {
     super(message);
   }
@@ -37,8 +38,8 @@ function toApiError(error: unknown): ApiError {
 export const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, next) => {
   if (res.headersSent) return next(err);
 
-  const { status, code, message } = toApiError(err);
+  const { status, code, message, fields } = toApiError(err);
   res.status(status).json({
-    error: { code, message, requestId: res.getHeader("X-Request-Id") },
+    error: { code, message, requestId: res.getHeader("X-Request-Id"), ...(fields && { fields }) },
   });
 };

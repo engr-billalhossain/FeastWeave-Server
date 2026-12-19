@@ -10,6 +10,7 @@ import { mountAuth } from "./modules/auth/auth.routes.js";
 import { protectedRouter } from "./modules/auth/protected.routes.js";
 import { catalogueRouter } from "./modules/catalogue/catalogue.routes.js";
 import { categoryRouter } from "./modules/categories/category.routes.js";
+import { bookingRouter } from "./modules/bookings/booking.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
 import { packageRouter } from "./modules/packages/package.routes.js";
 
@@ -45,6 +46,7 @@ export function createApp(env: Env, logger: Logger, db?: Db) {
   app.use("/api/v1", catalogueRouter(db));
   app.use("/api/v1", categoryRouter(env, auth, db));
   app.use("/api/v1/management/packages", packageRouter(env, auth, db));
+  app.use("/api/v1/bookings", bookingRouter(env, auth, db));
   app.use("/api/v1", protectedRouter(env, auth, db));
   app.use(notFound);
   app.use(errorHandler);

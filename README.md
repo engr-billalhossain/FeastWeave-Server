@@ -1,6 +1,6 @@
 # FeastWeave Server
 
-The Express 5 and TypeScript API for [FeastWeave](https://github.com/engr-billalhossain/FeastWeave-Client). The API exposes liveness and database readiness. The [MongoDB layer](src/db) implements catalogue storage, booking snapshots, payment attempts, reviews, notifications and audit logs. [Better Auth](src/modules/auth) runs on Express for email/password and Google sign-in. Booking HTTP routes and payment provider verification are separate work.
+The Express 5 and TypeScript API for [FeastWeave](https://github.com/engr-billalhossain/FeastWeave-Client). The API exposes liveness and database readiness. The [MongoDB layer](src/db) implements catalogue storage, booking snapshots, payment attempts, reviews, notifications and audit logs. [Better Auth](src/modules/auth) runs on Express for email/password and Google sign-in. The [booking HTTP routes](#booking-requests) expose requests and state transitions. Payment provider verification remains separate work.
 
 ## Local development
 

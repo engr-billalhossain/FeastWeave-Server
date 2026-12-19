@@ -41,6 +41,23 @@ const localDay = new Intl.DateTimeFormat("sv-SE", {
   day: "2-digit",
 });
 
+// Domain failures carry a stable code so the HTTP layer never parses messages.
+export class BookingError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly fields?: Record<string, string[]>,
+  ) {
+    super(message);
+  }
+}
+
+// BDT dates are local days. Compare YYYY-MM-DD strings instead of instants so
+// an event near midnight is never shifted by UTC.
+export function localEventDay(now = new Date()) {
+  return localDay.format(now);
+}
+
 export function snapshot(
   offer: CateringPackage,
   business: Business,
@@ -58,14 +75,16 @@ export function snapshot(
     offer.visibility !== "Public" ||
     offer.moderation !== "Allowed"
   ) {
-    throw new Error("Offer unavailable.");
+    throw new BookingError("PACKAGE_UNAVAILABLE", "Offer unavailable.");
   }
   if (!Number.isSafeInteger(guests) || guests < offer.minGuests || guests < 1) {
-    throw new Error("Invalid guest count.");
+    throw new BookingError("GUEST_MINIMUM", "Check the guest count for this package.", {
+      guestCount: ["Enter " + offer.minGuests + " or more guests."],
+    });
   }
   const totalMinor = offer.unitPriceMinor * BigInt(guests);
   if (totalMinor < 1n || totalMinor > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new Error("Invalid booking total.");
+    throw new BookingError("BOOKING_TOTAL_INVALID", "The booking total is too large.");
   }
   // Copy only accepted terms. A package document is never a booking update payload.
   return {
@@ -126,7 +145,12 @@ export function buildBooking(
 }
 
 function replay(existing: Booking, digest: string) {
-  if (existing.digest !== digest) throw new Error("Creation key already used with other input.");
+  if (existing.digest !== digest) {
+    throw new BookingError(
+      "IDEMPOTENCY_CONFLICT",
+      "This request key was already used with different details. Review and try again.",
+    );
+  }
   return existing;
 }
 
@@ -150,7 +174,11 @@ export async function createBooking(
       const existing = await bookings.findOne(identity, { session });
       if (existing) return replay(existing, digest);
       const now = new Date();
-      if (event.eventDate <= localDay.format(now)) throw new Error("Expected a future event date.");
+      if (event.eventDate <= localEventDay(now)) {
+        throw new BookingError("INVALID_EVENT_DATE", "Choose a date after today.", {
+          eventDate: ["Choose a date after today in Dhaka."],
+        });
+      }
 
       // A real write fences concurrent catalogue edits without changing the advertised version.
       const offer = await collection(db, "packages").findOneAndUpdate(
@@ -158,7 +186,9 @@ export async function createBooking(
         { $set: { lastBookingId: _id } },
         { session, returnDocument: "after" },
       );
-      if (!offer) throw new Error("Offer unavailable or changed.");
+      if (!offer) {
+        throw new BookingError("OFFER_CHANGED", "Offer unavailable or changed.");
+      }
       await requireProfile(db, session, offer.managerId, "Manager");
       const business = await collection(db, "businesses").findOne(
         { _id: offer.businessId },
@@ -168,7 +198,9 @@ export async function createBooking(
         { _id: offer.categoryId },
         { session },
       );
-      if (!business || !category) throw new Error("Offer unavailable.");
+      if (!business || !category) {
+        throw new BookingError("PACKAGE_UNAVAILABLE", "Offer unavailable.");
+      }
       const booking = buildBooking(
         _id,
         customer,
@@ -215,7 +247,9 @@ export async function transitionBooking(
   to: keyof typeof previous,
   requestId: string,
 ) {
-  if (!Object.hasOwn(previous, to)) throw new Error("Invalid transition.");
+  if (!Object.hasOwn(previous, to)) {
+    throw new BookingError("INVALID_TRANSITION", "That change is not allowed from this state.");
+  }
   const from = previous[to];
   const cancel = to === "Cancelled";
   return atomic(db, async (session) => {
@@ -227,7 +261,7 @@ export async function transitionBooking(
         version,
         bookingStatus: from,
         ...(cancel ? { customerId: actorId } : { managerId: actorId }),
-        ...(to === "In Progress" ? { eventDate: { $lte: localDay.format(at) } } : {}),
+        ...(to === "In Progress" ? { eventDate: { $lte: localEventDay(at) } } : {}),
       },
       {
         $set: {
@@ -240,7 +274,12 @@ export async function transitionBooking(
       },
       { session, returnDocument: "after" },
     );
-    if (!booking) throw new Error("Booking state or ownership conflict.");
+    if (!booking) {
+      throw new BookingError(
+        "BOOKING_CONFLICT",
+        "This booking changed. Reload it before trying again.",
+      );
+    }
     await recordActivity(db, session, booking, { actorId, action: "Booking " + to, requestId });
     return booking;
   });
@@ -260,7 +299,9 @@ export async function addReview(db: Db, customerId: ObjectId, bookingId: ObjectI
       { _id: bookingId, customerId, bookingStatus: "Completed", paymentStatus: "Paid" },
       { session },
     );
-    if (!booking) throw new Error("Booking ineligible for review.");
+    if (!booking) {
+      throw new BookingError("REVIEW_INELIGIBLE", "Booking ineligible for review.");
+    }
     return collection(db, "reviews").insertOne(
       {
         _id: new ObjectId(),
