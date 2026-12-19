@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ObjectId, type Db } from "mongodb";
-import { buildBooking, normalizeName } from "./bookings.js";
+import { buildBooking } from "./bookings.js";
 import { atomic } from "./connection.js";
 import type {
   Booking,
@@ -12,6 +12,7 @@ import type {
   Stage,
   Transaction,
 } from "./models.js";
+import { categorySlug, normalizeName } from "./names.js";
 import { buildAttempt } from "./payments.js";
 
 export function assertSeedTarget(environment: string, name: string) {
@@ -49,8 +50,10 @@ function category(name: string, icon: string): Category {
     ...base(name),
     name,
     normalizedName: normalizeName(name),
+    slug: categorySlug(name),
     description: name + " menus",
     icon,
+    imageId: null,
     active: true,
   };
 }
@@ -93,6 +96,7 @@ function offer(
       },
     ],
     additionalInfo: "Serving utensils included.",
+    available: true,
     visibility: "Public",
     moderation: "Allowed",
     featured: key === "P1",

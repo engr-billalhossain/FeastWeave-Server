@@ -47,4 +47,14 @@ test("an unconfigured development API is live but not database-ready", async (t)
   const response = await fetch(base + "/api/v1/ready");
   assert.equal(response.status, 503);
   assert.partialDeepStrictEqual(await response.json(), { error: { code: "NOT_READY" } });
+  for (const path of [
+    "/categories",
+    "/categories/lunch",
+    "/admin/categories",
+    "/packages",
+    "/packages?featured=true",
+    "/management/packages",
+  ]) {
+    assert.equal((await fetch(base + "/api/v1" + path)).status, 503);
+  }
 });

@@ -60,6 +60,39 @@ const paid = (attempt: Transaction) =>
     method: "sandbox",
   }) as const;
 
+test("category setup preserves old records, resolves slug collisions and enforces artwork and uniqueness", async () => {
+  const db = root.client.db("legacy_categories_test");
+  const categories = db.collection("categories");
+  const common = {
+    description: "Custom description",
+    active: false,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    icon: "soup",
+    version: 3,
+  };
+  const first = new ObjectId();
+  const second = new ObjectId();
+  await categories.insertMany([
+    { ...common, _id: first, name: "Tea time", normalizedName: "tea time" },
+    { ...common, _id: second, name: "Tea-time", normalizedName: "tea-time" },
+  ]);
+  await setupDatabase(db);
+  await setupDatabase(db);
+  assert.partialDeepStrictEqual(await categories.findOne({ _id: first }), {
+    ...common,
+    slug: "tea-time",
+    imageId: null,
+  });
+  assert.equal((await categories.findOne({ _id: second }))?.slug, "category-" + second);
+  await assert.rejects(
+    categories.updateOne({ _id: second }, { $set: { slug: "tea-time" } }),
+    duplicate,
+  );
+  await assert.rejects(categories.updateOne({ _id: first }, { $set: { icon: null } }), invalid);
+  await assert.rejects(categories.updateOne({ _id: first }, { $set: { slug: "../bad" } }), invalid);
+});
+
 test("schema and seed can be repeated without modifying auth data or developer edits", async (t) => {
   const db = root;
   const auth = ["user", "account", "session", "verification", "jwks"];
@@ -112,6 +145,35 @@ test("schema and seed can be repeated without modifying auth data or developer e
   await db.collection("transactions").dropIndex("one_open_attempt");
   await assert.rejects(checkDatabase(db), /Missing index/);
   await setupDatabase(db);
+});
+
+test("package setup backfills availability without reactivating paused offers or editing snapshots", async () => {
+  const db = await fixture("legacy_packages");
+  const packages = collection(db, "packages");
+  const original = await packages.findOne({ featured: true });
+  assert.ok(original);
+  const before = await booking(db, "B1");
+  await packages.updateOne(
+    { _id: original._id },
+    { $unset: { available: "" } },
+    { bypassDocumentValidation: true },
+  );
+  await packages.updateOne(
+    { name: "Garden lunch" },
+    { $unset: { available: "" }, $set: { archivedAt: new Date() } },
+    { bypassDocumentValidation: true },
+  );
+  await packages.updateOne({ name: "Office lunch" }, { $set: { available: false } });
+  await setupDatabase(db);
+  await setupDatabase(db);
+  assert.deepEqual(await packages.findOne({ _id: original._id }), original);
+  assert.equal((await packages.findOne({ name: "Office lunch" }))?.available, false);
+  assert.equal((await packages.findOne({ name: "Garden lunch" }))?.available, false);
+  assert.deepEqual(await booking(db, "B1"), before);
+  await assert.rejects(
+    packages.updateOne({ _id: original._id }, { $unset: { available: "" } }),
+    invalid,
+  );
 });
 
 test("MongoDB rejects malformed menus, pricing, payment states, duplicate reviews and notices", async () => {

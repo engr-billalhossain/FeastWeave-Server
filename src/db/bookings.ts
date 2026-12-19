@@ -13,6 +13,7 @@ import {
   type Snapshot,
   type Stage,
 } from "./models.js";
+import { normalizeName } from "./names.js";
 import { published } from "./schema.js";
 
 export const idempotencyKey = z.string().trim().min(1).max(128);
@@ -40,10 +41,6 @@ const localDay = new Intl.DateTimeFormat("sv-SE", {
   day: "2-digit",
 });
 
-export function normalizeName(name: string) {
-  return name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-}
-
 export function snapshot(
   offer: CateringPackage,
   business: Business,
@@ -57,6 +54,7 @@ export function snapshot(
     !offer.managerId.equals(business.managerId) ||
     !offer.categoryId.equals(category._id) ||
     offer.archivedAt ||
+    !offer.available ||
     offer.visibility !== "Public" ||
     offer.moderation !== "Allowed"
   ) {

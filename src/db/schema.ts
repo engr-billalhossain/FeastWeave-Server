@@ -1,25 +1,33 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Db, IndexDescription } from "mongodb";
-import type { Collections } from "./models.js";
+import { collection, type Collections } from "./models.js";
+import { categorySlug, slugPattern } from "./names.js";
 import { validators } from "./validators.js";
 
-export const published = { visibility: "Public", moderation: "Allowed", archivedAt: null } as const;
+// Keep existing partial indexes usable when managers pause an offer.
+const publicIndex = { visibility: "Public", moderation: "Allowed", archivedAt: null } as const;
+export const published = { ...publicIndex, available: true } as const;
 
 const indexes: Record<keyof Collections, IndexDescription[]> = {
   profiles: [{ key: { userId: 1 }, unique: true }, { key: { role: 1, active: 1 } }],
   businesses: [{ key: { managerId: 1 }, unique: true }, { key: { authorized: 1, name: 1 } }],
-  categories: [{ key: { normalizedName: 1 }, unique: true }, { key: { active: 1, name: 1 } }],
+  categories: [
+    { key: { normalizedName: 1 }, unique: true },
+    { key: { slug: 1 }, unique: true },
+    { key: { active: 1, name: 1 } },
+  ],
   media: [
     { key: { publicId: 1, version: 1 }, unique: true },
     { key: { ownerId: 1, createdAt: -1 } },
   ],
   packages: [
     { key: { businessId: 1, archivedAt: 1, updatedAt: -1, _id: -1 } },
+    { key: { managerId: 1, archivedAt: 1, updatedAt: -1, _id: -1 } },
     { key: { categoryId: 1, archivedAt: 1 } },
-    { key: { categoryId: 1, unitPriceMinor: 1, _id: 1 }, partialFilterExpression: published },
-    { key: { unitPriceMinor: 1, _id: 1 }, partialFilterExpression: published },
-    { key: { normalizedName: 1 }, partialFilterExpression: published },
-    { key: { featured: 1, updatedAt: -1, _id: -1 }, partialFilterExpression: published },
+    { key: { categoryId: 1, unitPriceMinor: 1, _id: 1 }, partialFilterExpression: publicIndex },
+    { key: { unitPriceMinor: 1, _id: 1 }, partialFilterExpression: publicIndex },
+    { key: { normalizedName: 1 }, partialFilterExpression: publicIndex },
+    { key: { featured: 1, updatedAt: -1, _id: -1 }, partialFilterExpression: publicIndex },
   ],
   bookings: [
     { key: { reference: 1 }, unique: true },
@@ -75,6 +83,24 @@ const indexes: Record<keyof Collections, IndexDescription[]> = {
 
 const names = Object.keys(validators) as (keyof Collections)[];
 
+// The original icon-only records predate slugs. Backfill before building the unique index.
+async function upgradeCategories(db: Db) {
+  const categories = collection(db, "categories");
+  const missing = { slug: { $exists: false } };
+  const legacy = await categories.find(missing).sort({ _id: 1 }).toArray();
+  if (!legacy.length) return;
+  const taken = new Set(await categories.distinct("slug"));
+  for (const { _id, name } of legacy) {
+    let slug = categorySlug(name);
+    if (!slugPattern.test(slug) || slug.length > 160 || taken.has(slug)) {
+      slug = "category-" + _id;
+      while (taken.has(slug)) slug += "-1";
+    }
+    await categories.updateOne({ _id, ...missing }, { $set: { slug, imageId: null } });
+    taken.add(slug);
+  }
+}
+
 // Only the setup command needs DDL privileges. Never enumerate and modify auth collections.
 export async function setupDatabase(db: Db) {
   const existing = await db.listCollections({ name: { $in: names } }, { nameOnly: true }).toArray();
@@ -86,6 +112,12 @@ export async function setupDatabase(db: Db) {
     };
     if (existing.some((entry) => entry.name === name)) {
       await db.command({ collMod: name, ...options });
+      if (name === "categories") await upgradeCategories(db);
+      if (name === "packages") {
+        await collection(db, "packages").updateMany({ available: { $exists: false } }, [
+          { $set: { available: { $eq: ["$archivedAt", null] } } },
+        ]);
+      }
     } else {
       await db.createCollection(name, options);
     }

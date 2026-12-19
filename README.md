@@ -59,13 +59,31 @@ Send `Authorization: Bearer <JWT>` on protected requests under `/api/v1`. The [v
 
 The [access middleware](src/middleware/access.ts) checks the live Better Auth session and its owner, looks up the user and profile, and rejects accounts that are inactive or missing. The profile supplies the current role. Invalid or revoked credentials and stale authorization versions return 401. Disabled accounts and forbidden roles return 403. Ownership filters run in MongoDB so missing records and records outside the authorized scope both return 404.
 
-| Route                                  | Access                                                                                                                    |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/me`                       | Active account. Returns display identity, profile ID, role, active status, version and assigned manager business summary. |
-| `GET /api/v1/management/packages/:id`  | Assigned manager or Admin. Returns the managed package details.                                                           |
-| `PATCH /api/v1/notifications/:id/read` | Recipient only, including for Admin. Send an empty body. Returns the original read time on subsequent requests.           |
+| Route                                    | Access                                                                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/me`                         | Active account. Returns display identity, profile ID, role, active status, version and assigned manager business summary. |
+| [Package management](#catering-packages) | Managers manage their own offers. Admins can inspect packages across businesses.                                          |
+| `PATCH /api/v1/notifications/:id/read`   | Recipient only, including for Admin. Send an empty body. Returns the original read time on subsequent requests.           |
 
 Run `npm run test:db` for the [integration tests](test/access.integration.ts). They use a temporary replica set and real Better Auth sessions, signing keys and HTTP endpoints.
+
+### Catering packages
+
+Run `npm run db:setup` on an existing database before starting this version. It fills missing availability flags and adds the manager listing index. Local development with `npm run dev:local` includes this step.
+
+- Public `GET /api/v1/packages`, `GET /api/v1/packages?featured=true&pageSize=3` and `GET /api/v1/packages/:id` require a public, available, allowed and unarchived package with an active category, active manager and authorized business.
+- Managers can list their own packages and create one at `/api/v1/management/packages`. Only an authorized business can write. Use `GET`, `PATCH` and `DELETE` on `/api/v1/management/packages/:id`. Admins have read access across businesses.
+- See the [package request example](https://github.com/engr-billalhossain/FeastWeave-Client/blob/main/docs/engineering/api-contracts.md#package-management). Send positive integer BDT minor units per guest, a whole guest minimum, an active category ID, 1–12 distinct media IDs and 1–100 embedded menu rows. Package and dish images must already belong to the manager and resolve to safe HTTPS URLs. The API rejects raw URLs and file data. Media uploads are separate work.
+- New offers default to `visibility: "Hidden"` and `available: true`. Publish with `visibility: "Public"` and pause with `available: false`. Managers cannot set moderation or featured status. Use the quoted `ETag` as `If-Match` for changes. A replacement menu keeps rows by `itemId` and assigns IDs to new rows.
+- Send an empty DELETE body to archive. Use `?archived=true` on the management list to inspect previous offers. Booking snapshots and media remain intact. Run `npm run test:db` for the [package tests](test/packages.integration.ts).
+
+### Catering categories
+
+Run `npm run db:setup` before starting the updated API on an existing database. Setup fills in slugs and null image references for older icon-only records before creating the unique slug index. `npm run dev:local` runs setup automatically.
+
+- Public `GET /api/v1/categories` ranks active categories by accepted bookings. `GET /api/v1/categories/:key` accepts a slug or ID. The public response includes the resolved HTTPS image URL and icon when available.
+- Admins use `GET` and `POST` on `/api/v1/admin/categories`, plus `GET`, `PATCH` and `DELETE` on `/api/v1/admin/categories/:id`. Create with `{"name":"Garden dinner","description":"An outdoor buffet","icon":"trees"}`. An optional slug overrides automatic generation. Use a supported [icon](src/modules/categories/category.validation.ts) or an existing `imageId` owned by the admin. Set `active` to false to hide a category and its packages.
+- For changes and deletion send the quoted version from the admin response in `If-Match`. Reassign or archive every unarchived package identified by `packageCount` before deletion. The [category tests](test/categories.integration.ts) cover access, version conflicts, duplicate keys, references and audit records.
 
 ## MongoDB
 

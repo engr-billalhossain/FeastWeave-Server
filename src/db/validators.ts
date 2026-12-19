@@ -1,5 +1,6 @@
 import type { Document } from "mongodb";
 import { payments, stages, type Collections, type Snapshot } from "./models.js";
+import { slugPattern } from "./names.js";
 
 const id = { bsonType: "objectId" };
 const optionalId = { bsonType: ["objectId", "null"] };
@@ -14,11 +15,11 @@ const base = { _id: id, createdAt: date, updatedAt: date, version: positive };
 const presentId = { $type: "objectId" };
 const presentDate = { $type: "date" };
 
-function object<T>(properties: Record<keyof T, Document>) {
+function object<T>(properties: Record<keyof T, Document>, optional: (keyof T)[] = []) {
   return {
     bsonType: "object",
     properties,
-    required: Object.keys(properties),
+    required: Object.keys(properties).filter((key) => !optional.includes(key as keyof T)),
     additionalProperties: false,
   };
 }
@@ -110,14 +111,21 @@ export const validators: Record<keyof Collections, Document> = {
     }),
   },
   categories: {
-    $jsonSchema: object<Collections["categories"]>({
-      ...base,
-      name: text(),
-      normalizedName: text(),
-      description: text(1000),
-      icon: text(),
-      active: bool,
-    }),
+    $jsonSchema: object<Collections["categories"]>(
+      {
+        ...base,
+        name: text(),
+        normalizedName: text(),
+        slug: { ...text(), pattern: slugPattern.source },
+        description: text(1000),
+        icon: optionalText,
+        imageId: optionalId,
+        active: bool,
+        lastAssignmentId: id,
+      },
+      ["lastAssignmentId"],
+    ),
+    $or: [{ icon: { $type: "string" } }, { imageId: presentId }],
   },
   media: {
     $jsonSchema: object<Collections["media"]>({
@@ -138,6 +146,7 @@ export const validators: Record<keyof Collections, Document> = {
       categoryId: id,
       normalizedName: text(),
       featured: bool,
+      available: bool,
       visibility: { enum: ["Public", "Hidden"] },
       moderation: { enum: ["Allowed", "Blocked"] },
       archivedAt: optionalDate,

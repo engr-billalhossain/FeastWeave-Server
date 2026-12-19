@@ -51,40 +51,6 @@ export function protectedRouter(env: Env, auth: Auth | null, db?: Db) {
     });
   });
 
-  router.get(
-    "/management/packages/:id",
-    ...access,
-    requireRole("Manager", "Admin"),
-    requireOwnership(
-      "managerId",
-      (scope) => collection(db!, "packages").findOne(scope),
-      (item, res) => {
-        res.json({
-          data: {
-            id: item._id,
-            managerId: item.managerId,
-            businessId: item.businessId,
-            categoryId: item.categoryId,
-            name: item.name,
-            description: item.description,
-            minGuests: item.minGuests,
-            unitPriceMinor: Number(item.unitPriceMinor),
-            currency: item.currency,
-            menu: item.menu,
-            imageIds: item.imageIds,
-            additionalInfo: item.additionalInfo,
-            visibility: item.visibility,
-            moderation: item.moderation,
-            featured: item.featured,
-            archivedAt: item.archivedAt,
-            version: item.version,
-          },
-        });
-      },
-      { allowAdmin: true },
-    ),
-  );
-
   router.patch(
     "/notifications/:id/read",
     ...access,

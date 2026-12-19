@@ -69,6 +69,9 @@ test("featured packages share the catalogue's public projection and visibility c
   assert.ok(item);
   for (const [name, key, update, restore] of [
     ["packages", item._id, { moderation: "Blocked" }, { moderation: "Allowed" }],
+    ["packages", item._id, { available: false }, { available: true }],
+    ["packages", item._id, { visibility: "Hidden" }, { visibility: "Public" }],
+    ["packages", item._id, { archivedAt: new Date() }, { archivedAt: null }],
     ["categories", item.categoryId, { active: false }, { active: true }],
     ["profiles", item.managerId, { active: false }, { active: true }],
     ["businesses", item.businessId, { authorized: false }, { authorized: true }],

@@ -41,8 +41,11 @@ export type Business = RecordBase & {
 export type Category = RecordBase & {
   name: string;
   normalizedName: string;
+  slug: string;
   description: string;
-  icon: string;
+  icon: string | null;
+  lastAssignmentId?: ObjectId;
+  imageId: ObjectId | null;
   active: boolean;
 };
 
@@ -81,6 +84,7 @@ export type CateringPackage = RecordBase &
     categoryId: ObjectId;
     normalizedName: string;
     featured: boolean;
+    available: boolean;
     visibility: "Public" | "Hidden";
     moderation: "Allowed" | "Blocked";
     archivedAt: Date | null;

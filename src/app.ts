@@ -9,7 +9,9 @@ import { requestLogger } from "./middleware/request-logger.js";
 import { mountAuth } from "./modules/auth/auth.routes.js";
 import { protectedRouter } from "./modules/auth/protected.routes.js";
 import { catalogueRouter } from "./modules/catalogue/catalogue.routes.js";
+import { categoryRouter } from "./modules/categories/category.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
+import { packageRouter } from "./modules/packages/package.routes.js";
 
 export function createApp(env: Env, logger: Logger, db?: Db) {
   const app = express();
@@ -19,7 +21,7 @@ export function createApp(env: Env, logger: Logger, db?: Db) {
     cors({
       origin: [env.CLIENT_ORIGIN],
       credentials: true,
-      exposedHeaders: ["X-Request-Id"],
+      exposedHeaders: ["X-Request-Id", "ETag"],
     }),
   );
   // Better Auth consumes the incoming request stream.
@@ -41,6 +43,8 @@ export function createApp(env: Env, logger: Logger, db?: Db) {
   });
 
   app.use("/api/v1", catalogueRouter(db));
+  app.use("/api/v1", categoryRouter(env, auth, db));
+  app.use("/api/v1/management/packages", packageRouter(env, auth, db));
   app.use("/api/v1", protectedRouter(env, auth, db));
   app.use(notFound);
   app.use(errorHandler);
