@@ -3,8 +3,10 @@ import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { APIError } from "better-auth/api";
 import { customSession, jwt } from "better-auth/plugins";
 import type { Db } from "mongodb";
+import type { Logger } from "pino";
 import type { Env } from "../../config/env.js";
 import { collection } from "../../db/models.js";
+import { passwordEmails, resetMinutes } from "./password-email.js";
 
 const day = 24 * 60 * 60;
 
@@ -20,7 +22,7 @@ export function authIssuer(env: Env) {
 
 export type Auth = ReturnType<typeof createAuth>;
 
-export function createAuth(db: Db, env: Env) {
+export function createAuth(db: Db, env: Env, logger?: Logger) {
   if (!env.BETTER_AUTH_SECRET) throw new Error("Set BETTER_AUTH_SECRET to enable authentication.");
   const baseURL = authIssuer(env);
   const secure = env.NODE_ENV === "production" || baseURL.startsWith("https://");
@@ -51,7 +53,17 @@ export function createAuth(db: Db, env: Env) {
       defaultCookieAttributes: { httpOnly: true, secure, sameSite: "lax", path: "/" },
     },
     session: { expiresIn: 7 * day, updateAge: day, cookieCache: { enabled: false } },
-    emailAndPassword: { enabled: true, minPasswordLength: 8, maxPasswordLength: 128 },
+    verification: {
+      storeIdentifier: { default: "plain", overrides: { "reset-password:": "hashed" } },
+    },
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: 8,
+      maxPasswordLength: 128,
+      resetPasswordTokenExpiresIn: resetMinutes * 60,
+      revokeSessionsOnPasswordReset: true,
+      ...passwordEmails(env, logger),
+    },
     socialProviders:
       env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
         ? {

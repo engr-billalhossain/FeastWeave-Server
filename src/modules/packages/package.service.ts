@@ -3,12 +3,18 @@ import { atomic } from "../../db/connection.js";
 import type { CateringPackage, Profile } from "../../db/models.js";
 import { normalizeName } from "../../db/names.js";
 import { ApiError } from "../../middleware/error-handler.js";
-import { publicImageUrl } from "../catalogue/media.js";
+import { attachmentUrl, publicImageUrl } from "../catalogue/media.js";
 import * as repository from "./package.repository.js";
 import type { AuditContext } from "./package.repository.js";
 import type { ManagedSearch, PackageInput } from "./package.validation.js";
 
-function managedView(offer: CateringPackage) {
+function managedView(offer: CateringPackage & Partial<Pick<repository.WithPhotos, "photos">>) {
+  const photos = new Map(
+    offer.photos
+      ?.filter((photo) => photo.ownerId.equals(offer.managerId))
+      .map((photo) => [String(photo._id), publicImageUrl(photo.url)]),
+  );
+  const photo = (id: ObjectId | null | undefined) => photos.get(String(id)) ?? null;
   return {
     id: offer._id,
     managerId: offer.managerId,
@@ -20,7 +26,13 @@ function managedView(offer: CateringPackage) {
     unitPriceMinor: Number(offer.unitPriceMinor),
     currency: offer.currency,
     minGuests: offer.minGuests,
-    menu: offer.menu,
+    menu: offer.photos
+      ? offer.menu.map((item) => ({ ...item, image: photo(item.imageId) }))
+      : offer.menu,
+    ...(offer.photos && {
+      cover: photo(offer.imageIds[0]),
+      images: offer.imageIds.map((id) => photo(id) ?? ""),
+    }),
     additionalInfo: offer.additionalInfo,
     available: offer.available,
     visibility: offer.visibility,
@@ -56,7 +68,7 @@ export async function list(db: Db, profile: Profile, query: ManagedSearch) {
 }
 
 export async function get(db: Db, profile: Profile, id: ObjectId) {
-  const offer = await repository.find(db, id, profile.role === "Admin" ? undefined : profile._id);
+  const offer = await repository.detail(db, id, profile.role === "Admin" ? undefined : profile._id);
   if (!offer) throw missing();
   return managedView(offer);
 }
@@ -92,7 +104,7 @@ async function validateOffer(
     if (imageId) ids.set(imageId.toHexString(), imageId);
   }
   const images = await repository.ownedImages(db, session, offer.managerId, [...ids.values()]);
-  if (images.length !== ids.size || images.some(({ url }) => !publicImageUrl(url))) {
+  if (images.length !== ids.size || images.some((image) => !attachmentUrl(image, "package"))) {
     throw new ApiError(422, "INVALID_IMAGE", "Choose available images you own.");
   }
 }

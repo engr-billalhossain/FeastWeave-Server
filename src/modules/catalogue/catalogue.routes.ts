@@ -15,7 +15,7 @@ function database(db?: Db) {
 }
 
 // Keep visibility identical for search, featured cards, totals and direct links.
-function publicOffers(filter: Document, sort: Document) {
+export function publicOffers(filter: Document, sort: Document) {
   return [
     { $match: { ...published, ...filter } },
     { $sort: sort },
@@ -50,7 +50,7 @@ function publicOffers(filter: Document, sort: Document) {
   ];
 }
 
-const media = {
+export const packageMediaLookup = {
   $lookup: {
     from: "media",
     localField: "imageIds",
@@ -59,26 +59,26 @@ const media = {
   },
 };
 
-type Offer = CateringPackage & {
+export type PublicOffer = CateringPackage & {
   category: { name: string };
   business: { name: string; description: string };
   photos: Media[];
 };
 
-function photoUrl(offer: Offer, imageId: ObjectId | null) {
+export function packagePhotoUrl(offer: PublicOffer, imageId: ObjectId | null) {
   const photo = offer.photos.find(
     (item) => item._id.equals(imageId) && item.ownerId.equals(offer.managerId),
   );
   return publicImageUrl(photo?.url);
 }
 
-function card(offer: Offer) {
+function card(offer: PublicOffer) {
   return {
     id: offer._id,
     name: offer.name,
     summary: offer.description,
     category: { id: offer.categoryId, name: offer.category.name },
-    cover: photoUrl(offer, offer.imageIds[0]!),
+    cover: packagePhotoUrl(offer, offer.imageIds[0] ?? null),
     minGuests: offer.minGuests,
     unitPriceMinor: Number(offer.unitPriceMinor),
     currency: offer.currency,
@@ -104,7 +104,7 @@ export function catalogueRouter(db?: Db) {
     const direction = sort === "priceDesc" ? -1 : 1;
     const order = sort ? { unitPriceMinor: direction, _id: direction } : { updatedAt: -1, _id: -1 };
     const results = await collection(database(db), "packages")
-      .aggregate<{ offers: Offer[]; counts: { total: number }[] }>([
+      .aggregate<{ offers: PublicOffer[]; counts: { total: number }[] }>([
         ...publicOffers(filter, order),
         {
           $project: {
@@ -121,7 +121,7 @@ export function catalogueRouter(db?: Db) {
         },
         {
           $facet: {
-            offers: [{ $skip: (page - 1) * pageSize }, { $limit: pageSize }, media],
+            offers: [{ $skip: (page - 1) * pageSize }, { $limit: pageSize }, packageMediaLookup],
             counts: [{ $count: "total" }],
           },
         },
@@ -140,10 +140,10 @@ export function catalogueRouter(db?: Db) {
     const missing = new ApiError(404, "NOT_FOUND", "Package unavailable.");
     if (!result.success) throw missing;
     const offer = await collection(database(db), "packages")
-      .aggregate<Offer>([
+      .aggregate<PublicOffer>([
         ...publicOffers({ _id: result.data }, { _id: 1 }),
         { $set: { photoIds: { $concatArrays: ["$imageIds", "$menu.imageId"] } } },
-        { $lookup: { ...media.$lookup, localField: "photoIds" } },
+        { $lookup: { ...packageMediaLookup.$lookup, localField: "photoIds" } },
       ])
       .next();
     if (!offer) throw missing;
@@ -153,13 +153,13 @@ export function catalogueRouter(db?: Db) {
         version: offer.version,
         available: offer.available,
         business: { name: offer.business.name, description: offer.business.description },
-        images: offer.imageIds.map((item) => photoUrl(offer, item)).filter(Boolean),
+        images: offer.imageIds.map((item) => packagePhotoUrl(offer, item)).filter(Boolean),
         menu: offer.menu.map(({ itemId, name, description, foodCategory, imageId }) => ({
           id: itemId,
           name,
           description,
           foodCategory,
-          image: photoUrl(offer, imageId),
+          image: packagePhotoUrl(offer, imageId),
         })),
         additionalInfo: offer.additionalInfo,
       },

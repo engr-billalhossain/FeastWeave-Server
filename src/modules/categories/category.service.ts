@@ -2,7 +2,7 @@ import { MongoServerError, ObjectId, type ClientSession, type Db } from "mongodb
 import { atomic } from "../../db/connection.js";
 import { normalizeName } from "../../db/names.js";
 import { ApiError } from "../../middleware/error-handler.js";
-import { publicImageUrl } from "../catalogue/media.js";
+import { attachmentUrl, publicImageUrl } from "../catalogue/media.js";
 import * as repository from "./category.repository.js";
 import type { AuditContext, AdminRow, CategoryRow } from "./category.repository.js";
 import type { CategoryInput } from "./category.validation.js";
@@ -70,7 +70,7 @@ async function validateArtwork(
   }
   if (imageId && !imageId.equals(previousImageId)) {
     const media = await repository.ownedImage(db, session, imageId, actorId);
-    if (!publicImageUrl(media?.url)) {
+    if (!attachmentUrl(media, "category")) {
       throw new ApiError(422, "INVALID_IMAGE", "Choose an available image you own.");
     }
   }

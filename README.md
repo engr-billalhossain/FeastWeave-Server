@@ -69,6 +69,27 @@ In Google Cloud, use a Web application client. Authorize the public web origin a
 - GET `token` issues a five-minute, session-bound API token for an active user. GET `jwks` publishes verification keys. Both use the [Better Auth JWT plugin](https://better-auth.com/docs/plugins/jwt).
 - `npm run test:db` exercises the actual provider callback with test-only Google token and key responses. A live consent check requires your own credentials.
 
+### Password recovery and photo uploads
+
+Set these values in this server's ignored `.env` file. `npm run dev` watches this file for changes. For other commands, restart the API after editing it. Keep both keys out of the client environment. Each integration can be configured independently.
+
+```dotenv
+IMGBB_API_KEY=<ImgBB API key>
+RESEND_API_KEY=<Resend sending key>
+RESEND_FROM_EMAIL=accounts@yourdomain.com
+```
+
+**Resend.** Set both Resend variables together. Create a [sending key](https://resend.com/api-keys) and use a plain sender address on a [verified domain](https://resend.com/domains). With [the testing sender](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain) `onboarding@resend.dev`, only your Resend account email can receive real messages. Use that same address for a FeastWeave test account to open a reset link. [Resend test addresses](https://resend.com/docs/dashboard/emails/send-test-emails) simulate delivery without a real inbox. Match `CLIENT_ORIGIN` to the Next.js origin, including the port.
+
+- `POST /api/auth/request-password-reset` takes only `email`. A missing configuration returns 503. Known and unknown addresses get the same response. Each instance allows three requests per normalized address every 15 minutes. The API logs delivery failures without email addresses or reset tokens.
+- The link points to `/reset-password#token=…` on the configured client. `POST /api/auth/reset-password` accepts `token` and `newPassword` of 8–128 characters. Better Auth enforces single use and a 30-minute lifetime and revokes existing sessions. Resend sends a change notice.
+
+**ImgBB.** Generate the key at [ImgBB](https://api.imgbb.com/). With an active account, send one multipart `file` and `purpose` to `POST /api/v1/media` with a bearer token. Customers and managers can upload an `avatar`. Managers can upload `package` and `item` photos. Admins can upload `category` photos. The API allows 24 requests per profile per minute per instance.
+
+- Send a still JPEG, PNG or WebP up to 10 MiB and 40 million pixels. Sharp auto-rotates, strips metadata and re-encodes as WebP within 640 pixels per side for avatars or 2048 for other photos. Allow room for multipart headers in any upstream request size limit.
+- A 201 response contains `data.id`, `data.url`, `data.width` and `data.height`. Supply the media ID when saving. The API checks ownership and purpose again. ImgBB URLs are public. Removing a reference leaves the remote file available to existing links.
+- The existing media schema supports these uploads. The provider ID is scoped by purpose and owner. Run `npm run test:db` to check both features against temporary MongoDB and simulated provider responses.
+
 ### Protected API requests
 
 Send `Authorization: Bearer <JWT>` on protected requests under `/api/v1`. The [verifier](src/modules/auth/access-token.ts) uses `jose` and reads the public JWKS directly from the plugin, so key rotation takes effect without a server restart. It pins EdDSA, the configured public auth origin and audience `feastweave-api`. It checks expiration, issued time, subject, session ID and authorization version.
@@ -78,7 +99,7 @@ The [access middleware](src/middleware/access.ts) checks the live Better Auth se
 | Route                                       | Access                                                                                                                                    |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/v1/me`                            | Active account. Returns display identity, profile ID, role, active status, version, phone, address and assigned manager business summary. |
-| `PATCH /api/v1/me`                          | Own Customer or Manager profile. Requires `If-Match`; updates name through Better Auth and saves phone/address.                           |
+| `PATCH /api/v1/me`                          | Customer or Manager. Send `If-Match`, name, phone, address and optional avatar `imageId`. Use null to clear the photo.                    |
 | `GET /api/v1/bookings`                      | Customer's bookings only; supports scoped search and status filters.                                                                      |
 | `GET /api/v1/bookings/:id`                  | Customer's own booking, assigned Manager's booking or Admin read. Foreign records return 404.                                             |
 | `POST /api/v1/bookings/:id/cancel`          | Owning Customer only, Pending state and current `If-Match` version.                                                                       |
@@ -99,7 +120,7 @@ Run `npm run db:setup` on an existing database before starting this version. It 
 
 - Public `GET /api/v1/packages`, `GET /api/v1/packages?featured=true&pageSize=3` and `GET /api/v1/packages/:id` require a public, available, allowed and unarchived package with an active category, active manager and authorized business.
 - Managers can list their own packages and create one at `/api/v1/management/packages`. Only an authorized business can write. Use `GET`, `PATCH` and `DELETE` on `/api/v1/management/packages/:id`. Admins have read access across businesses.
-- See the [package request example](https://github.com/engr-billalhossain/FeastWeave-Client/blob/main/docs/engineering/api-contracts.md#package-management). Send positive integer BDT minor units per guest, a whole guest minimum, an active category ID, 1–12 distinct media IDs and 1–100 embedded menu rows. Package and dish images must already belong to the manager and resolve to safe HTTPS URLs. The API rejects raw URLs and file data. Media uploads are separate work.
+- See the [package request example](https://github.com/engr-billalhossain/FeastWeave-Client/blob/main/docs/engineering/api-contracts.md#package-management). Send positive integer BDT minor units per guest, a whole guest minimum, an active category ID, 1–12 distinct media IDs and 1–100 embedded menu rows. Package and dish images must already belong to the manager and resolve to safe HTTPS URLs. The API rejects raw URLs and file data. Upload images first with `POST /api/v1/media`.
 - New offers default to `visibility: "Hidden"` and `available: true`. Publish with `visibility: "Public"` and pause with `available: false`. Managers cannot set moderation or featured status. Use the quoted `ETag` as `If-Match` for changes. A replacement menu keeps rows by `itemId` and assigns IDs to new rows.
 - Send an empty DELETE body to archive. Use `?archived=true` on the management list to inspect previous offers. Booking snapshots and media remain intact. Run `npm run test:db` for the [package tests](test/packages.integration.ts).
 

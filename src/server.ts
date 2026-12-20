@@ -48,6 +48,11 @@ try {
       return;
     }
     logger.info({ port: env.PORT, database: Boolean(db) }, "API listening");
+    if (env.RESEND_FROM_EMAIL?.toLowerCase().endsWith("@resend.dev")) {
+      logger.warn(
+        "Resend test sender enabled. Only the Resend account email can receive real password emails.",
+      );
+    }
   });
 
   const shutdown = () => {

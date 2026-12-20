@@ -290,12 +290,107 @@ test("Google redirect, state-bound cancellation and OAuth user provisioning", as
   assert.equal(exchanges, 2);
 });
 
+test("Resend configuration requires a key and a plain sender address together", () => {
+  assert.throws(() => parseEnv({ RESEND_API_KEY: "test-key" }), /RESEND_FROM_EMAIL/);
+  assert.throws(() => parseEnv({ RESEND_FROM_EMAIL: "mail@example.test" }), /RESEND_API_KEY/);
+  assert.throws(
+    () => parseEnv({ RESEND_API_KEY: "test-key", RESEND_FROM_EMAIL: "invalid" }),
+    /RESEND_FROM_EMAIL/,
+  );
+});
+
+test("Resend recovery is private, rate limited, single-use and revokes prior sessions", async (t) => {
+  const email = "recover@example.test";
+  const requestPath = "/request-password-reset";
+  const disabled = await api(t);
+  assert.equal((await disabled(requestPath, { email })).status, 503);
+  const request = await api(
+    t,
+    parseEnv({
+      ...settings,
+      RESEND_API_KEY: "test-key",
+      RESEND_FROM_EMAIL: "accounts@example.test",
+    }),
+  );
+  const signUp = await request("/sign-up/email", { ...credentials, email });
+  const cookie = cookies(signUp);
+  assert.equal(signUp.status, 200);
+  const original = globalThis.fetch;
+  const emails: { to: string[]; from: string; text: string; html: string }[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(input).startsWith("http://127.0.0.1:")) return original(input, init);
+      assert.equal(input, "https://api.resend.com/emails");
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-key");
+      emails.push(JSON.parse(String(init?.body)));
+      if (emails.length === 4) return Response.json({ message: "provider-only" }, { status: 403 });
+      return Response.json({ id: "sent" });
+    },
+  );
+  assert.equal(
+    (await request(requestPath, { email, redirectTo: "https://example.test/" })).status,
+    400,
+  );
+  assert.equal((await request(requestPath, { email }, "", "https://example.test")).status, 403);
+  const unknown = await request(requestPath, { email: "missing@example.test" });
+  assert.equal(unknown.status, 200);
+  assert.equal(emails.length, 0);
+  const known = await request(requestPath, { email: email.toUpperCase() });
+  assert.equal(known.status, 200);
+  const accepted = await unknown.json();
+  assert.deepEqual(await known.json(), accepted);
+  assert.equal(emails.length, 1);
+  const message = emails[0]!;
+  assert.deepEqual(message.to, [email]);
+  assert.equal(message.from, "FeastWeave <accounts@example.test>");
+  const link = new URL(message.text.split("\n\n")[1]!);
+  assert.equal(link.origin + link.pathname, settings.CLIENT_ORIGIN + "/reset-password");
+  assert.equal(link.search, "");
+  assert.ok(message.html.includes(link.href));
+  const token = new URLSearchParams(link.hash.slice(1)).get("token");
+  assert.ok(token);
+  const record = await db
+    .collection("verification")
+    .findOne({ value: (await db.collection("user").findOne({ email }))!._id.toString() });
+  assert.ok(record && !String(record.identifier).includes(token));
+  assert.ok(Math.abs(record.expiresAt.getTime() - Date.now() - 30 * 60_000) < 10_000);
+  const reset = "/reset-password";
+  const newPassword = "new test password";
+  assert.equal((await request(reset, { token, newPassword: "short" })).status, 400);
+  assert.equal((await request(reset, { token, newPassword })).status, 200);
+  assert.equal(emails.length, 2);
+  assert.ok(!emails[1]!.text.includes(token));
+  assert.equal((await request(reset, { token, newPassword })).status, 400);
+  assert.equal((await request("/token", undefined, cookie)).status, 401);
+  assert.equal(
+    (await request("/sign-in/email", { email, password: credentials.password })).status,
+    401,
+  );
+  assert.equal((await request("/sign-in/email", { email, password: newPassword })).status, 200);
+  assert.equal((await request(requestPath, { email })).status, 200);
+  const expired = new URLSearchParams(new URL(emails[2]!.text.split("\n\n")[1]!).hash.slice(1)).get(
+    "token",
+  );
+  await db
+    .collection("verification")
+    .updateMany({ value: record.value }, { $set: { expiresAt: new Date(0) } });
+  assert.equal((await request(reset, { token: expired, newPassword })).status, 400);
+  const rejectedByProvider = await request(requestPath, { email });
+  assert.equal(emails.length, 4);
+  assert.equal(rejectedByProvider.status, 200);
+  assert.deepEqual(await rejectedByProvider.json(), accepted);
+  assert.equal((await request(requestPath, { email })).status, 429);
+});
+
 test("production settings issue persistent secure host-only cookies", async (t) => {
   const request = await api(
     t,
     parseEnv({
       ...settings,
       NODE_ENV: "production",
+      GEMINI_API_KEY: "test-only",
       CLIENT_ORIGIN: "https://catering.example",
       MONGODB_URI: replica.getUri(),
       MONGODB_DB: db.databaseName,

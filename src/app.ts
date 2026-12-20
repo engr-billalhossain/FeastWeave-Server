@@ -14,8 +14,10 @@ import { catalogueRouter } from "./modules/catalogue/catalogue.routes.js";
 import { categoryRouter } from "./modules/categories/category.routes.js";
 import { bookingRouter } from "./modules/bookings/booking.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
+import { mediaRouter } from "./modules/media/media.routes.js";
 import { packageRouter } from "./modules/packages/package.routes.js";
 import { bookingCheckoutRouter, paymentRouter } from "./modules/payments/payment.routes.js";
+import { assistantRateLimit, assistantRouter } from "./modules/assistant/assistant.routes.js";
 
 export function createApp(env: Env, logger: Logger, db?: Db) {
   const app = express();
@@ -29,7 +31,13 @@ export function createApp(env: Env, logger: Logger, db?: Db) {
     }),
   );
   // Better Auth consumes the incoming request stream.
-  const auth = mountAuth(app, env, db);
+  const auth = mountAuth(app, env, db, logger);
+  app.use(
+    "/api/v1/assistant/messages",
+    assistantRateLimit,
+    express.json({ limit: "8kb" }),
+    assistantRouter(env, db, logger),
+  );
   app.use(express.json({ limit: "100kb" }));
 
   app.use(["/api/v1/health", "/health"], healthRouter);
@@ -50,6 +58,7 @@ export function createApp(env: Env, logger: Logger, db?: Db) {
     res.json({ data: { status: "ok" } });
   });
 
+  app.use("/api/v1", mediaRouter(env, auth, db));
   app.use("/api/v1", catalogueRouter(db));
   app.use("/api/v1", categoryRouter(env, auth, db));
   app.use("/api/v1", adminRouter(env, auth, db));

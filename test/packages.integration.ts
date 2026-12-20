@@ -6,6 +6,7 @@ import { after, before, test } from "node:test";
 import { ObjectId, type Db } from "mongodb";
 import { MongoMemoryReplSet } from "mongodb-memory-server-core";
 import { pino } from "pino";
+import sharp from "sharp";
 import { z } from "zod";
 
 import { createApp } from "../src/app.js";
@@ -16,7 +17,11 @@ import { collection, type Profile } from "../src/db/models.js";
 import { setupDatabase } from "../src/db/schema.js";
 import { seedDevelopment } from "../src/db/seed.js";
 
-const env = parseEnv({ NODE_ENV: "test", BETTER_AUTH_SECRET: randomBytes(36).toString("base64") });
+const env = parseEnv({
+  NODE_ENV: "test",
+  IMGBB_API_KEY: "image-key",
+  BETTER_AUTH_SECRET: randomBytes(36).toString("base64"),
+});
 const path = "/api/v1/management/packages";
 const publicPath = "/api/v1/packages";
 let replica: MongoMemoryReplSet;
@@ -195,6 +200,141 @@ function book(id: string, version: number) {
     "booking-request",
   );
 }
+
+test("only authorized, validated photos reach ImgBB and attachments check ownership and purpose", async (t) => {
+  const original = globalThis.fetch;
+  const uploaded: File[] = [];
+  let fail = false;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(input).startsWith(base)) return original(input, init);
+      assert.equal(input, "https://api.imgbb.com/1/upload");
+      assert.equal(init?.method, "POST");
+      const body = init?.body;
+      assert.ok(body instanceof FormData);
+      assert.equal(body.get("key"), "image-key");
+      const image = body.get("image");
+      assert.ok(image instanceof File);
+      uploaded.push(image);
+      return Response.json({
+        success: true,
+        data: {
+          id: "photo" + uploaded.length,
+          url: fail
+            ? "https://other.example.test/file"
+            : "https://i.ibb.co/photos/" + uploaded.length + ".webp",
+          delete_url: "private-deletion-link",
+        },
+      });
+    },
+  );
+  const source = await sharp({
+    create: { width: 800, height: 400, channels: 3, background: "#226655" },
+  })
+    .withMetadata()
+    .png()
+    .toBuffer();
+  const photo = new File([new Uint8Array(source)], "private.png", { type: "image/png" });
+  function upload(actor: Account, purpose: string, file = photo) {
+    const body = new FormData();
+    body.set("purpose", purpose);
+    body.set("file", file);
+    return fetch(base + "/api/v1/media", {
+      method: "POST",
+      headers: { authorization: "Bearer " + actor.token },
+      body,
+    });
+  }
+  await error(await upload({ ...customer, token: "" }, "avatar"), 401);
+  await error(await upload(customer, "package"), 403);
+  await error(await upload(owner, "category"), 403);
+  await error(await upload(owner, "unknown"), 400);
+  await error(
+    await upload(owner, "item", new File([photo], "fake.jpeg", { type: "image/jpeg" })),
+    422,
+  );
+  await error(
+    await upload(owner, "item", new File(["invalid"], "fake.png", { type: "image/png" })),
+    422,
+  );
+  await error(
+    await upload(
+      owner,
+      "item",
+      new File([new Uint8Array(10 * 1024 * 1024 + 1)], "large.png", { type: "image/png" }),
+    ),
+    413,
+  );
+  assert.equal(uploaded.length, 0);
+  async function save(actor: Account, purpose: string) {
+    const response = await upload(actor, purpose);
+    assert.equal(response.status, 201);
+    const result = await response.json();
+    assert.doesNotMatch(JSON.stringify(result), /private-deletion-link|image-key/);
+    return z
+      .object({
+        data: z.object({ id: z.string(), url: z.string(), width: z.number(), height: z.number() }),
+      })
+      .parse(result).data;
+  }
+  const avatar = await save(customer, "avatar");
+  assert.equal(avatar.width, 640);
+  assert.equal(avatar.height, 320);
+  assert.equal(uploaded[0]!.type, "image/webp");
+  assert.equal((await sharp(await uploaded[0]!.arrayBuffer()).metadata()).exif, undefined);
+  const cover = await save(owner, "package");
+  const item = await save(owner, "item");
+  const category = await save(admin, "category");
+  const managerAvatar = await save(owner, "avatar");
+  const headers = (actor: Account) => ({
+    authorization: "Bearer " + actor.token,
+    "content-type": "application/json",
+  });
+  const update = (actor: Account, imageId: string | null, version = 1) =>
+    fetch(base + "/api/v1/me", {
+      method: "PATCH",
+      headers: { ...headers(actor), "if-match": '"' + version + '"' },
+      body: JSON.stringify({ name: "Photo User", phone: "", address: "", imageId }),
+    });
+  await error(await update(customer, managerAvatar.id), 422, "INVALID_IMAGE");
+  await error(await update(owner, cover.id), 422, "INVALID_IMAGE");
+  assert.partialDeepStrictEqual(await (await update(customer, avatar.id)).json(), {
+    data: { user: { image: avatar.url } },
+  });
+  assert.partialDeepStrictEqual(await (await update(customer, null, 2)).json(), {
+    data: { user: { image: null } },
+  });
+  const categoryResult = await fetch(base + "/api/v1/admin/categories", {
+    method: "POST",
+    headers: headers(admin),
+    body: JSON.stringify({
+      name: "Photo gallery",
+      description: "New category",
+      imageId: category.id,
+    }),
+  });
+  assert.equal(categoryResult.status, 201);
+  assert.partialDeepStrictEqual(await categoryResult.json(), { data: { image: category.url } });
+  const offer = {
+    ...input("Photo test"),
+    imageIds: [cover.id],
+    menu: [{ ...cake, imageId: item.id }],
+  };
+  await error(
+    await request("POST", "", { ...offer, imageIds: [managerAvatar.id] }),
+    422,
+    "INVALID_IMAGE",
+  );
+  const created = await read(await request("POST", "", offer), 201);
+  const details = await (await request("GET", "/" + created.id)).json();
+  assert.partialDeepStrictEqual(details, {
+    data: { cover: cover.url, images: [cover.url], menu: [{ image: item.url }] },
+  });
+  fail = true;
+  await error(await upload(owner, "package"), 502, "IMAGE_UPLOAD_FAILED");
+});
 
 test("management scopes reads, totals and writes to the live manager and business", async () => {
   const data = input("Private table");

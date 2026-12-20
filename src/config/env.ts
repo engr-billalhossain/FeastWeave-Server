@@ -19,6 +19,11 @@ const envSchema = z
     SSLCOMMERZ_STORE_PASSWORD: z.string().trim().min(1).max(30).optional(),
     GOOGLE_CLIENT_ID: z.string().trim().min(1).optional(),
     GOOGLE_CLIENT_SECRET: z.string().trim().min(1).optional(),
+    IMGBB_API_KEY: z.string().trim().min(1).optional(),
+    RESEND_API_KEY: z.string().trim().min(1).optional(),
+    RESEND_FROM_EMAIL: z.string().trim().pipe(z.email()).optional(),
+    GEMINI_API_KEY: z.string().trim().min(1).optional(),
+    GEMINI_MODEL: z.string().trim().min(1).max(80).default("gemini-2.5-flash"),
     MONGODB_URI: z
       .string()
       .regex(/^mongodb(?:\+srv)?:\/\/\S+$/, "Expected a MongoDB URI")
@@ -36,6 +41,10 @@ const envSchema = z
     if (!env.MONGODB_URI && !env.MONGODB_DB) return env.NODE_ENV !== "production";
     return Boolean(env.MONGODB_URI && env.MONGODB_DB);
   }, "Set both MONGODB_URI and MONGODB_DB. They are required in production.")
+  .refine(
+    (env) => Boolean(env.RESEND_API_KEY) === Boolean(env.RESEND_FROM_EMAIL),
+    "Set RESEND_API_KEY and RESEND_FROM_EMAIL together.",
+  )
   .refine(
     (env) => Boolean(env.GOOGLE_CLIENT_ID) === Boolean(env.GOOGLE_CLIENT_SECRET),
     "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET together.",
@@ -58,6 +67,10 @@ const envSchema = z
   .refine(
     (env) => env.NODE_ENV !== "production" || Boolean(env.BETTER_AUTH_SECRET),
     "BETTER_AUTH_SECRET is required in production.",
+  )
+  .refine(
+    (env) => env.NODE_ENV !== "production" || Boolean(env.GEMINI_API_KEY),
+    "GEMINI_API_KEY is required in production.",
   )
   .refine(
     (env) =>

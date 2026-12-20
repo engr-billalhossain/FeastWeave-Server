@@ -1,9 +1,11 @@
 import { toNodeHandler } from "better-auth/node";
 import type { Express } from "express";
 import type { Db } from "mongodb";
+import type { Logger } from "pino";
 import { z } from "zod";
 
 import type { Env } from "../../config/env.js";
+import { requestLimit } from "../../middleware/request-limit.js";
 import { createAuth } from "./auth.js";
 
 const credentials = z.strictObject({
@@ -36,8 +38,9 @@ function callback(origin: string) {
     });
 }
 
-export function mountAuth(app: Express, env: Env, db?: Db) {
-  const auth = db && env.BETTER_AUTH_SECRET ? createAuth(db, env) : null;
+export function mountAuth(app: Express, env: Env, db?: Db, logger?: Logger) {
+  const auth = db && env.BETTER_AUTH_SECRET ? createAuth(db, env, logger) : null;
+  const allowResetEmail = requestLimit(3, 15 * 60_000);
   const social = z.strictObject({
     provider: z.literal("google"),
     callbackURL: callback(env.CLIENT_ORIGIN),
@@ -48,6 +51,14 @@ export function mountAuth(app: Express, env: Env, db?: Db) {
     ["/sign-up/email", registration],
     ["/sign-in/email", credentials],
     ["/sign-in/social", social],
+    ["/request-password-reset", credentials.pick({ email: true })],
+    [
+      "/reset-password",
+      z.strictObject({
+        token: z.string().regex(/^[a-zA-Z0-9_-]{16,128}$/),
+        newPassword: registration.shape.password,
+      }),
+    ],
     ["/sign-out", z.strictObject({})],
   ]);
 
@@ -97,6 +108,15 @@ export function mountAuth(app: Express, env: Env, db?: Db) {
         "INVALID_AUTH_INPUT",
         "Check the fields and remove unsupported values.",
       );
+    }
+    if (path === "/request-password-reset") {
+      if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) {
+        return authError(503, "RESET_UNAVAILABLE", "Password reset emails are unavailable.");
+      }
+      const { email } = parsed.data as { email: string };
+      if (!allowResetEmail(email)) {
+        return authError(429, "RESET_RATE_LIMITED", "Wait 15 minutes before trying again.");
+      }
     }
     if (path === "/sign-in/social" && !env.GOOGLE_CLIENT_ID) {
       return authError(

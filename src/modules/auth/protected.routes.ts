@@ -13,12 +13,15 @@ import {
 } from "../../middleware/access.js";
 import { ApiError } from "../../middleware/error-handler.js";
 import type { Auth } from "./auth.js";
+import { attachmentUrl } from "../catalogue/media.js";
+import { objectId } from "../catalogue/validation.js";
 import { expectedVersion, parse } from "../bookings/booking.validation.js";
 
 const profileChanges = z.strictObject({
   name: z.string().trim().min(2).max(80),
   phone: z.string().trim().max(32),
   address: z.string().trim().max(500),
+  imageId: objectId.nullable().optional(),
 });
 
 const emptyBody: RequestHandler = (req, _res, next) => {
@@ -65,6 +68,16 @@ export function protectedRouter(env: Env, auth: Auth | null, db?: Db) {
     const { profile, user } = activePrincipal(res);
     const fields = parse(profileChanges, req.body);
     const version = expectedVersion(req);
+    let image: string | null | undefined;
+    if (fields.imageId === null) image = null;
+    else if (fields.imageId) {
+      const media = await collection(db!, "media").findOne({
+        _id: fields.imageId,
+        ownerId: profile._id,
+      });
+      image = attachmentUrl(media, "avatar");
+      if (!image) throw new ApiError(422, "INVALID_IMAGE", "Choose a profile photo you uploaded.");
+    }
     const updated = await collection(db!, "profiles").findOneAndUpdate(
       { _id: profile._id, role: profile.role, version },
       {
@@ -82,6 +95,7 @@ export function protectedRouter(env: Env, auth: Auth | null, db?: Db) {
     const { internalAdapter } = await auth!.$context;
     const updatedUser = await internalAdapter.updateUser(user.id, {
       name: fields.name,
+      ...(image !== undefined && { image }),
     });
     res.json({
       data: {

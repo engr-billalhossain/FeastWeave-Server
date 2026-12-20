@@ -29,6 +29,7 @@ test("configuration uses local defaults and rejects invalid settings", () => {
     NODE_ENV: "development",
     PORT: 5000,
     CLIENT_ORIGIN: "http://localhost:3000",
+    GEMINI_MODEL: "gemini-2.5-flash",
     SSLCOMMERZ_ENVIRONMENT: "sandbox",
   });
   assert.equal(parseEnv({ PORT: "8080" }).PORT, 8080);
@@ -136,6 +137,7 @@ test("production authentication requires secure origins, strong secrets and pair
     NODE_ENV: "production",
     CLIENT_ORIGIN: "https://feast.example",
     BETTER_AUTH_SECRET: "a".repeat(40),
+    GEMINI_API_KEY: "test-gemini-key",
     MONGODB_URI: "mongodb://localhost:27017",
     MONGODB_DB: "feastweave",
   };
@@ -146,6 +148,7 @@ test("production authentication requires secure origins, strong secrets and pair
     { BETTER_AUTH_URL: "http://api.example" },
     { BETTER_AUTH_SECRET: "short" },
     { BETTER_AUTH_SECRET: undefined },
+    { GEMINI_API_KEY: undefined },
     { GOOGLE_CLIENT_SECRET: "alone" },
     { GOOGLE_CLIENT_ID: "alone" },
   ])

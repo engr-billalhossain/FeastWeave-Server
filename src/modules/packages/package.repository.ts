@@ -16,6 +16,32 @@ export function packageFilter({ q, categoryId, featured }: PublicSearch | Manage
   return filter;
 }
 
+// Resolve media only on the requested page. Preserve the stored order in the response.
+const managedPhotos = [
+  { $set: { photoIds: { $concatArrays: ["$imageIds", "$menu.imageId"] } } },
+  {
+    $lookup: {
+      from: "media",
+      localField: "photoIds",
+      foreignField: "_id",
+      as: "photos",
+      pipeline: [{ $project: { url: 1, ownerId: 1 } }],
+    },
+  },
+];
+export type WithPhotos = CateringPackage & {
+  photos: { _id: ObjectId; ownerId: ObjectId; url: string }[];
+};
+
+export function detail(db: Db, _id: ObjectId, managerId?: ObjectId) {
+  return collection(db, "packages")
+    .aggregate<WithPhotos>([
+      { $match: { _id, archivedAt: null, ...(managerId && { managerId }) } },
+      ...managedPhotos,
+    ])
+    .next();
+}
+
 export async function list(db: Db, query: ManagedSearch) {
   const { managerId, visibility, available, archived, page, pageSize } = query;
   const filter: Filter<CateringPackage> = {
@@ -26,12 +52,12 @@ export async function list(db: Db, query: ManagedSearch) {
   if (visibility) filter.visibility = visibility;
   if (available !== undefined) filter.available = available;
   return collection(db, "packages")
-    .aggregate<{ offers: CateringPackage[]; counts: { total: number }[] }>([
+    .aggregate<{ offers: WithPhotos[]; counts: { total: number }[] }>([
       { $match: filter },
       { $sort: { updatedAt: -1, _id: -1 } },
       {
         $facet: {
-          offers: [{ $skip: (page - 1) * pageSize }, { $limit: pageSize }],
+          offers: [{ $skip: (page - 1) * pageSize }, { $limit: pageSize }, ...managedPhotos],
           counts: [{ $count: "total" }],
         },
       },
@@ -75,7 +101,7 @@ export function activeCategory(db: Db, session: ClientSession, _id: ObjectId, as
 
 export function ownedImages(db: Db, session: ClientSession, ownerId: ObjectId, ids: ObjectId[]) {
   return collection(db, "media")
-    .find({ ownerId, _id: { $in: ids } }, { session, projection: { url: 1 } })
+    .find({ ownerId, _id: { $in: ids } }, { session, projection: { url: 1, publicId: 1 } })
     .toArray();
 }
 
