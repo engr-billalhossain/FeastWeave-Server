@@ -6,6 +6,8 @@ import type { Logger } from "pino";
 import type { Env } from "./config/env.js";
 import { ApiError, errorHandler, notFound } from "./middleware/error-handler.js";
 import { requestLogger } from "./middleware/request-logger.js";
+import { analyticsRouter } from "./modules/analytics/analytics.routes.js";
+import { adminRouter } from "./modules/admin/admin.routes.js";
 import { mountAuth } from "./modules/auth/auth.routes.js";
 import { protectedRouter } from "./modules/auth/protected.routes.js";
 import { catalogueRouter } from "./modules/catalogue/catalogue.routes.js";
@@ -50,9 +52,11 @@ export function createApp(env: Env, logger: Logger, db?: Db) {
 
   app.use("/api/v1", catalogueRouter(db));
   app.use("/api/v1", categoryRouter(env, auth, db));
+  app.use("/api/v1", adminRouter(env, auth, db));
   app.use("/api/v1/management/packages", packageRouter(env, auth, db));
   app.use("/api/v1/bookings", bookingRouter(env, auth, db));
   app.use("/api/v1/bookings", bookingCheckoutRouter(env, auth, db));
+  app.use("/api/v1/analytics", analyticsRouter(env, auth, db));
   app.use("/api/v1/payments", paymentRouter(env, auth, db));
   app.use("/api/v1", protectedRouter(env, auth, db));
   app.use(notFound);

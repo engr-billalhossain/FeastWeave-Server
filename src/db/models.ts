@@ -198,6 +198,29 @@ export type AuditLog = {
   createdAt: Date;
 };
 
+export type AdminGuard = {
+  _id: ObjectId;
+  version: number;
+};
+
+export type BookingIssueStatus = "Open" | "Investigating" | "Resolved" | "Dismissed";
+
+export type BookingIssue = RecordBase & {
+  bookingId: ObjectId;
+  actorId: ObjectId;
+  type: "Customer report" | "Suspicious activity";
+  status: BookingIssueStatus;
+  reason: string;
+  notes: string;
+  resolution: string | null;
+  history: {
+    actorId: ObjectId;
+    status: BookingIssueStatus;
+    note: string;
+    at: Date;
+  }[];
+};
+
 export type Collections = {
   profiles: Profile;
   businesses: Business;
@@ -209,6 +232,8 @@ export type Collections = {
   reviews: Review;
   notifications: Notification;
   auditLogs: AuditLog;
+  adminGuards: AdminGuard;
+  bookingIssues: BookingIssue;
 };
 
 // Limit bigint deserialization to domain data. The adapter gets an unmodified Db.

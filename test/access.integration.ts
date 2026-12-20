@@ -105,6 +105,8 @@ test("the API accepts plugin tokens and rejects missing, malformed and untrusted
       role: "Customer",
       active: true,
       version: 1,
+      phone: "",
+      address: "",
       business: null,
     },
   });

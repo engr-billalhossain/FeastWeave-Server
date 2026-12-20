@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Db, IndexDescription } from "mongodb";
+import { ObjectId, type Db, type IndexDescription } from "mongodb";
 import { collection, type Collections } from "./models.js";
 import { categorySlug, slugPattern } from "./names.js";
 import { validators } from "./validators.js";
@@ -33,6 +33,7 @@ const indexes: Record<keyof Collections, IndexDescription[]> = {
   ],
   bookings: [
     { key: { reference: 1 }, unique: true },
+    { key: { createdAt: -1, _id: -1 } },
     { key: { customerId: 1, creationKey: 1 }, unique: true },
     { key: { customerId: 1, createdAt: -1, _id: -1 } },
     { key: { managerId: 1, createdAt: -1, _id: -1 } },
@@ -81,6 +82,11 @@ const indexes: Record<keyof Collections, IndexDescription[]> = {
     { key: { actorId: 1, createdAt: -1 } },
     { key: { requestId: 1 } },
   ],
+  adminGuards: [],
+  bookingIssues: [
+    { key: { bookingId: 1, createdAt: -1, _id: -1 } },
+    { key: { status: 1, createdAt: -1, _id: -1 } },
+  ],
 };
 
 const names = Object.keys(validators) as (keyof Collections)[];
@@ -128,8 +134,13 @@ export async function setupDatabase(db: Db) {
     } else {
       await db.createCollection(name, options);
     }
-    await db.collection(name).createIndexes(indexes[name]);
+    if (indexes[name].length) await db.collection(name).createIndexes(indexes[name]);
   }
+  await collection(db, "adminGuards").updateOne(
+    { _id: new ObjectId("000000000000000000000001") },
+    { $setOnInsert: { version: 1 } },
+    { upsert: true },
+  );
   await checkDatabase(db);
 }
 

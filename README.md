@@ -111,6 +111,14 @@ Run `npm run db:setup` before starting the updated API on an existing database. 
 - Admins use `GET` and `POST` on `/api/v1/admin/categories`, plus `GET`, `PATCH` and `DELETE` on `/api/v1/admin/categories/:id`. Create with `{"name":"Garden dinner","description":"An outdoor buffet","icon":"trees"}`. An optional slug overrides automatic generation. Use a supported [icon](src/modules/categories/category.validation.ts) or an existing `imageId` owned by the admin. Set `active` to false to hide a category and its packages.
 - For changes and deletion send the quoted version from the admin response in `If-Match`. Reassign or archive every unarchived package identified by `packageCount` before deletion. The [category tests](test/categories.integration.ts) cover access, version conflicts, duplicate keys, references and audit records.
 
+## Dashboard analytics
+
+Run `npm run db:setup` before deploying the new booking date index. The [analytics routes](src/modules/analytics/analytics.routes.ts) require an active account and a bearer token. `GET /api/v1/analytics/overview` reports the customer's own activity, the manager's assigned business or the entire platform for an Admin. `GET /api/v1/analytics/payments` returns just the financial totals and scope metadata. Supply optional inclusive local dates, for example `?dateFrom=2026-01-01&dateTo=2026-02-28`. Omitting both selects all time.
+
+[MongoDB pipelines](src/modules/analytics/analytics.service.ts) read one snapshot. Booking cohorts use request creation time, including the currently unpaid completed subset. Revenue uses settlement verification time. Each ever-settled booking contributes its full amount and one success, even after a refund. A verified full reversal contributes once to refunds on its own date. Net equals gross less refunds and can be negative. All reporting days and months use Asia/Dhaka. Aggregate money is serialized as integer strings in BDT minor units.
+
+Run `npm run test:db` for the [seeded analytics comparisons](test/analytics.integration.ts), including both managers, both customers, an Admin, retry attempts, archived packages and a reversal at local midnight.
+
 ## MongoDB
 
 Set both variables in this server's ignored `.env` file. Use a transaction-capable deployment such as a local replica set named `rs0` or an Atlas replica set. For example, with a local replica set already initialized, use

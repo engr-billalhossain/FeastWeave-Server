@@ -330,4 +330,33 @@ export const validators: Record<keyof Collections, Document> = {
       createdAt: date,
     }),
   },
+  adminGuards: {
+    $jsonSchema: object<Collections["adminGuards"]>({
+      _id: id,
+      version: positive,
+    }),
+  },
+  bookingIssues: {
+    $jsonSchema: object<Collections["bookingIssues"]>({
+      ...base,
+      bookingId: id,
+      actorId: id,
+      type: { enum: ["Customer report", "Suspicious activity"] },
+      status: { enum: ["Open", "Investigating", "Resolved", "Dismissed"] },
+      reason: text(1000),
+      notes: { bsonType: "string", maxLength: 2000 },
+      resolution: optionalText,
+      history: {
+        bsonType: "array",
+        minItems: 1,
+        maxItems: 100,
+        items: object<Collections["bookingIssues"]["history"][number]>({
+          actorId: id,
+          status: { enum: ["Open", "Investigating", "Resolved", "Dismissed"] },
+          note: { bsonType: "string", maxLength: 2000 },
+          at: date,
+        }),
+      },
+    }),
+  },
 };

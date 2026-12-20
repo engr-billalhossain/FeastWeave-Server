@@ -17,7 +17,10 @@ import {
   requireRole,
 } from "../../middleware/access.js";
 import { ApiError } from "../../middleware/error-handler.js";
+import { paymentSummary } from "../analytics/analytics.service.js";
+import { withinPeriod } from "../analytics/period.js";
 import type { Auth } from "../auth/auth.js";
+import { scope } from "../bookings/booking.service.js";
 import { verifyAndApply } from "./payment.reconciliation.js";
 import { GatewayError, initializeCheckout } from "./sslcommerz.gateway.js";
 
@@ -41,12 +44,6 @@ const callbackSchema = z
   })
   .passthrough();
 
-function scopeFor(role: "Customer" | "Manager" | "Admin", profileId: ObjectId): Document {
-  if (role === "Customer") return { customerId: profileId };
-  if (role === "Manager") return { managerId: profileId };
-  return {};
-}
-
 function escaped(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -57,12 +54,13 @@ function paymentView(
     reference: string;
     customerName: string;
     eventDate: string;
-    snapshot: { name: string };
+    snapshot: { name: string; businessName: string };
   },
 ) {
   return {
     id: payment._id.toHexString(),
     bookingId: payment.bookingId.toHexString(),
+    managerId: payment.managerId.toHexString(),
     reference: payment.merchantTransactionId,
     merchantTransactionId: payment.merchantTransactionId,
     providerReference: payment.providerReference,
@@ -78,6 +76,7 @@ function paymentView(
       bookingReference: booking.reference,
       customerName: booking.customerName,
       packageName: booking.snapshot.name,
+      managerName: booking.snapshot.businessName,
       eventDate: booking.eventDate,
     }),
   };
@@ -169,34 +168,19 @@ export function paymentRouter(env: Env, auth: Auth | null, db?: Db) {
     if (profile.role === "Customer") {
       throw new ApiError(403, "FORBIDDEN", "Payment summaries are not available for this role.");
     }
-    const managerScope = scopeFor(profile.role, profile._id);
-    let grossReceivedMinor = 0n;
-    let refundedMinor = 0n;
-    let successfulCount = 0;
-    for await (const transaction of collection(db, "transactions").find({
-      ...managerScope,
-      everSettled: true,
-    })) {
-      grossReceivedMinor += transaction.amountMinor;
-      successfulCount += 1;
-      if (transaction.status === "Refunded") refundedMinor += transaction.amountMinor;
-    }
-    let outstandingMinor = 0n;
-    let outstandingCount = 0;
-    for await (const booking of collection(db, "bookings").find({
-      ...managerScope,
-      bookingStatus: "Completed",
-      paymentStatus: { $in: ["Pending", "Failed"] },
-    })) {
-      outstandingMinor += booking.snapshot.totalMinor;
-      outstandingCount += 1;
-    }
-    res.set("Cache-Control", "no-store").json({
+    const {
+      grossReceivedMinor,
+      refundedMinor,
+      successfulCount,
+      outstandingMinor,
+      outstandingCount,
+    } = await paymentSummary(db, profile);
+    res.json({
       data: {
-        grossReceivedMinor: grossReceivedMinor.toString(),
-        refundedMinor: refundedMinor.toString(),
+        grossReceivedMinor,
+        refundedMinor,
         successfulCount,
-        outstandingMinor: outstandingMinor.toString(),
+        outstandingMinor,
         outstandingCount,
       },
     });
@@ -211,15 +195,12 @@ export function paymentRouter(env: Env, auth: Auth | null, db?: Db) {
     }
 
     const { profile } = activePrincipal(res);
-    const query: Document = scopeFor(profile.role, profile._id);
+    const query: Document = {
+      ...scope(profile),
+      ...withinPeriod("$createdAt", { dateFrom, dateTo }),
+    };
     if (bookingId) query.bookingId = new ObjectId(bookingId);
     if (status) query.status = status;
-    if (dateFrom || dateTo) {
-      query.createdAt = {
-        ...(dateFrom && { $gte: new Date(dateFrom + "T00:00:00.000Z") }),
-        ...(dateTo && { $lte: new Date(dateTo + "T23:59:59.999Z") }),
-      };
-    }
     if (search) {
       const pattern = escaped(search);
       query.$or = [
@@ -243,7 +224,7 @@ export function paymentRouter(env: Env, auth: Auth | null, db?: Db) {
     ];
     const bookingRows = bookingIds.length
       ? await collection(db, "bookings")
-          .find({ _id: { $in: bookingIds }, ...scopeFor(profile.role, profile._id) })
+          .find({ _id: { $in: bookingIds }, ...scope(profile) })
           .toArray()
       : [];
     const bookingById = new Map(bookingRows.map((booking) => [booking._id.toHexString(), booking]));
@@ -269,7 +250,7 @@ export function paymentRouter(env: Env, auth: Auth | null, db?: Db) {
     const { profile } = activePrincipal(res);
     const payment = await collection(db, "transactions").findOne({
       _id: id,
-      ...scopeFor(profile.role, profile._id),
+      ...scope(profile),
     });
     if (!payment) throw new ApiError(404, "NOT_FOUND", "Payment not found.");
     res.set("Cache-Control", "no-store").json({ data: paymentView(payment) });
