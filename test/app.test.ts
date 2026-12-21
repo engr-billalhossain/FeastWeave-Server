@@ -74,7 +74,7 @@ test("health routes return uncached responses with unique, logged request IDs", 
   );
   const base = await listen(t, createApp(env, logger));
   const ids = new Set<string>();
-  for (const path of ["/api/v1/health", "/health"]) {
+  for (const path of ["/", "/api/v1/health", "/health"]) {
     const response = await fetch(base + path + "?key=private-value", {
       headers: { Authorization: "Bearer private-value", Cookie: "id=private-value" },
     });
@@ -93,7 +93,7 @@ test("health routes return uncached responses with unique, logged request IDs", 
     assert.equal(entry.method, "GET");
     assert.ok(entry.durationMs >= 0);
   }
-  assert.equal(ids.size, 2);
+  assert.equal(ids.size, 3);
   assert.doesNotMatch(logs.join(""), /private-value/);
 });
 

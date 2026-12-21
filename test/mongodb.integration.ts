@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { after, before, test } from "node:test";
-import { MongoServerError, ObjectId, type Db } from "mongodb";
+import { MongoClient, MongoServerError, ObjectId, type Db } from "mongodb";
 import { MongoMemoryReplSet } from "mongodb-memory-server-core";
 import { pino } from "pino";
-import { createApp } from "../src/app.js";
+import handler, { createApp } from "../src/app.js";
 import { parseEnv } from "../src/config/env.js";
 import { addReview, createBooking, transitionBooking } from "../src/db/bookings.js";
 import { connectDatabase } from "../src/db/connection.js";
@@ -25,6 +27,72 @@ before(async () => {
 after(async () => {
   await root?.client.close();
   await replica?.stop();
+});
+
+test("Vercel serves health, retries failed startup and shares one pool across API and auth", async (t) => {
+  assert.equal(typeof handler, "function");
+  const previousEnv = process.env;
+  const db = root.client.db("vercel_test");
+  const connect = t.mock.method(MongoClient.prototype, "connect");
+  const server = createServer(handler);
+  t.after(async () => {
+    process.env = previousEnv;
+    server.close();
+    for (const call of connect.mock.calls) {
+      if (call.this instanceof MongoClient) await call.this.close();
+    }
+  });
+  process.env = {
+    NODE_ENV: "production",
+    CLIENT_ORIGIN: "https://client.example",
+    BETTER_AUTH_SECRET: randomBytes(36).toString("base64"),
+    GEMINI_API_KEY: "test-only",
+    MONGODB_URI: replica.getUri(),
+    MONGODB_DB: db.databaseName,
+  };
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = "http://127.0.0.1:" + address.port;
+  assert.equal((await fetch(base + "/")).status, 200);
+  assert.equal(connect.mock.callCount(), 0);
+
+  // A cold start against an unprepared database must not poison later invocations.
+  const failure = await fetch(base + "/api/v1/ready");
+  assert.equal(failure.status, 503);
+  assert.partialDeepStrictEqual(await failure.json(), { error: { code: "NOT_READY" } });
+  await setupDatabase(db);
+  connect.mock.resetCalls();
+
+  const paths = ["/api/v1/packages", "/api/v1/categories", "/api/v1/testimonials"];
+  const responses = await Promise.all(
+    [...paths, "/api/auth/get-session"].map((path) => fetch(base + path)),
+  );
+  for (const response of responses) {
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    if (response.url.endsWith("/get-session")) assert.equal(body, null);
+    else assert.partialDeepStrictEqual(body, { data: [] });
+  }
+  const signup = await fetch(base + "/api/auth/sign-up/email", {
+    method: "POST",
+    headers: { origin: "https://client.example", "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "Vercel Test",
+      email: "vercel@example.test",
+      password: randomBytes(20).toString("hex"),
+    }),
+  });
+  assert.equal(signup.status, 200);
+  const cookies = signup.headers.getSetCookie();
+  assert.ok(cookies.some((value) => /; Secure/i.test(value)));
+  const cookie = cookies.map((value) => value.split(";")[0]).join("; ");
+  const session = await fetch(base + "/api/auth/get-session", { headers: { cookie } });
+  assert.equal(session.status, 200);
+  assert.partialDeepStrictEqual(await session.json(), { role: "Customer" });
+  assert.equal((await fetch(base + "/api/v1/ready")).status, 200);
+  assert.equal(connect.mock.callCount(), 1);
 });
 
 async function fixture(name: string) {

@@ -1,5 +1,5 @@
 import { toNodeHandler } from "better-auth/node";
-import type { Express } from "express";
+import type { Router } from "express";
 import type { Db } from "mongodb";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -38,7 +38,7 @@ function callback(origin: string) {
     });
 }
 
-export function mountAuth(app: Express, env: Env, db?: Db, logger?: Logger) {
+export function mountAuth(app: Router, env: Env, db?: Db, logger?: Logger) {
   const auth = db && env.BETTER_AUTH_SECRET ? createAuth(db, env, logger) : null;
   const allowVerification = requestLimit(4, 15 * 60_000);
   const allowLogin = requestLimit(10, 60_000);

@@ -216,6 +216,16 @@ Copy [.env.example](.env.example) to an ignored local configuration or configure
 4. To enroll the first operator on a fresh installation, register a dedicated Customer and verify the address using Resend or a verified Google identity. Confirm the identity with the operator. Set `BOOTSTRAP_ADMIN_USER_ID` for the single CLI invocation to that Better Auth user ID, a lowercase 24-character hexadecimal value. Use the identity ID, distinct from the domain profile ID. Run `npm run db:admin`, clear the variable and sign in again. The command refuses unverified, inactive or busy accounts and installations with an existing real administrator. Later changes go through the audited Admin dashboard.
 5. Before rollout, rehearse hosted login, file upload, verification and password reset, recommendations, callbacks, delayed IPN and reconciliation against sandbox credentials. Keep an earlier compatible build and a tested restore plan. During rollback pause new checkouts, preserve the ledger and reconcile any outstanding attempts before enabling checkout again.
 
+### Deploy the API to Vercel
+
+Use this repository's root as the Vercel project root. [vercel.json](vercel.json) selects the [Express preset](https://vercel.com/docs/frameworks/backend/express), runs `npm run build` and points the builder at `dist`. The default handler in [src/app.ts](src/app.ts) becomes `dist/app.js`. Vercel sends the original path to Express, including `/api/auth/*`. Leave dashboard build and output overrides disabled.
+
+Set `NODE_ENV=production`, `MONGODB_URI`, `MONGODB_DB`, `BETTER_AUTH_SECRET` (at least 32 characters), `GEMINI_API_KEY` and `CLIENT_ORIGIN` in the project's Production environment. With the Next.js auth proxy, use the public HTTPS client origin for both `CLIENT_ORIGIN` and `BETTER_AUTH_URL`, without a trailing slash. Set `API_PUBLIC_ORIGIN` to the HTTPS backend origin if checkout is enabled. Keep credentials in the host environment.
+
+Deploy the updated commit from the production branch. Check `/` for liveness and `/api/v1/ready` for MongoDB readiness. Each warm instance shares a connection pool and checks the existing schema on initialization. A failed check returns 503 and allows a later request to retry. An anonymous `GET /api/auth/get-session` should return 200 with JSON `null`.
+
+The standalone `npm start` process owns the listener and periodic payment reconciliation. If checkout is enabled, keep a persistent process running that reconciliation loop. Vercel's HTTP handler does not run a background timer.
+
 ### Authorization and moderation changes
 
 - A role or access change invalidates previous sessions in the same transaction. Resolve open commitments before changing roles. Promoting a customer to Manager creates an unauthorized business. Approve it separately after checking the business.
