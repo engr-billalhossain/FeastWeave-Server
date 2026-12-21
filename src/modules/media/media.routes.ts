@@ -9,12 +9,13 @@ import { requestLimit } from "../../middleware/request-limit.js";
 import type { Auth } from "../auth/auth.js";
 import { maximumBytes, uploadToImgBB } from "./imgbb.js";
 
-const purposes = z.enum(["avatar", "package", "item", "category"]);
+const purposes = z.enum(["avatar", "package", "item", "category", "business"]);
 const allowedRoles: Record<z.infer<typeof purposes>, Profile["role"][]> = {
   avatar: ["Customer", "Manager"],
   package: ["Manager"],
   item: ["Manager"],
   category: ["Admin"],
+  business: ["Manager"],
 };
 
 async function readUpload(body: Buffer, contentType: string) {

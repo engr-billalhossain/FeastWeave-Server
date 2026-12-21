@@ -204,6 +204,9 @@ export function paymentRouter(env: Env, auth: Auth | null, db?: Db) {
     if (search) {
       const pattern = escaped(search);
       query.$or = [
+        ...(/^FW-[a-f0-9]{24}$/i.test(search)
+          ? [{ bookingId: new ObjectId(search.slice(3)) }]
+          : []),
         { merchantTransactionId: { $regex: pattern, $options: "i" } },
         { providerReference: { $regex: pattern, $options: "i" } },
       ];
@@ -224,7 +227,18 @@ export function paymentRouter(env: Env, auth: Auth | null, db?: Db) {
     ];
     const bookingRows = bookingIds.length
       ? await collection(db, "bookings")
-          .find({ _id: { $in: bookingIds }, ...scope(profile) })
+          .find(
+            { _id: { $in: bookingIds }, ...scope(profile) },
+            {
+              projection: {
+                reference: 1,
+                customerName: 1,
+                eventDate: 1,
+                "snapshot.name": 1,
+                "snapshot.businessName": 1,
+              },
+            },
+          )
           .toArray()
       : [];
     const bookingById = new Map(bookingRows.map((booking) => [booking._id.toHexString(), booking]));
@@ -259,10 +273,10 @@ export function paymentRouter(env: Env, auth: Auth | null, db?: Db) {
   return router;
 }
 
-export function bookingCheckoutRouter(env: Env, auth: Auth | null, db?: Db) {
+// Mounted inside the authenticated bookings router. requireRole also requires
+// the active principal, so this route fails closed if mounted independently.
+export function bookingCheckoutRouter(env: Env, db: Db) {
   const router = Router();
-  router.use(authenticate(env, auth, db), requireActiveAccount);
-  if (!db) return router;
 
   router.post("/:id/checkout", requireRole("Customer"), async (req, res) => {
     const body = z.strictObject({}).safeParse(req.body);
@@ -328,11 +342,13 @@ export function bookingCheckoutRouter(env: Env, auth: Auth | null, db?: Db) {
         bookingReference: booking.reference,
         customerName: user.name,
         customerEmail: user.email,
+        contact: booking.contact,
+        venue: booking.venue,
       });
       const updated = await saveCheckoutUrl(db, attempt._id, checkoutUrl);
       if (!updated) {
         const current = await collection(db, "transactions").findOne({ _id: attempt._id });
-        if (current?.checkoutUrl) {
+        if (current?.open && current.phase === "reserved" && current.checkoutUrl) {
           return res.status(201).json({
             data: {
               id: current._id.toHexString(),

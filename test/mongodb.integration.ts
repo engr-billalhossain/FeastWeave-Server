@@ -257,7 +257,12 @@ test("creation uses published terms, snapshots survive edits and only one compet
   const [a, replay] = await Promise.all([create(input), create(input)]);
   assert.ok(a._id.equals(replay._id));
   assert.equal(a.snapshot.totalMinor, 5000000n);
-  assert.equal(await db.collection("notifications").countDocuments({ bookingId: a._id }), 1);
+  for (const recipientId of [a.customerId, a.managerId]) {
+    assert.equal(
+      await db.collection("notifications").countDocuments({ bookingId: a._id, recipientId }),
+      1,
+    );
+  }
   await assert.rejects(create({ ...input, venue: "Another venue" }), /key/);
   await db.collection("packages").updateOne(
     { _id: b.packageId },

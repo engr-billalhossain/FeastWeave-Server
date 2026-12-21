@@ -25,6 +25,7 @@ export type Profile = RecordBase & {
   role: "Admin" | "Manager" | "Customer";
   active: boolean;
   authorizationVersion: number;
+  lastBookingId?: ObjectId;
   phone?: string;
   address?: string;
 };
@@ -164,6 +165,7 @@ export type Transaction = RecordBase & {
 };
 
 export type Review = {
+  version?: number;
   _id: ObjectId;
   bookingId: ObjectId;
   customerId: ObjectId;
@@ -229,6 +231,7 @@ export type Collections = {
   packages: CateringPackage;
   bookings: Booking;
   transactions: Transaction;
+  savedPackages: { _id: ObjectId; customerId: ObjectId; packageId: ObjectId; createdAt: Date };
   reviews: Review;
   notifications: Notification;
   auditLogs: AuditLog;

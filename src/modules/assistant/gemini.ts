@@ -69,6 +69,7 @@ export async function selectPackageIds(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       signal: AbortSignal.timeout(12_000),
       body: JSON.stringify({
@@ -81,7 +82,6 @@ export async function selectPackageIds(
         },
         contents: [{ role: "user", parts: [{ text: promptContext(criteria, contextPackages) }] }],
         generationConfig: {
-          temperature: 0,
           maxOutputTokens: 128,
           responseMimeType: "application/json",
           responseSchema: outputSchema,

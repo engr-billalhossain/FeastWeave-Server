@@ -26,6 +26,7 @@ const providerResponse = z.object({
         val_id: z.string().optional(),
         amount: z.string().optional(),
         currency: z.string().optional(),
+        currency_type: z.string().optional(),
         risk_level: z.union([z.string(), z.number()]).optional(),
         bank_tran_id: z.string().optional(),
         card_type: z.string().optional(),
@@ -75,6 +76,8 @@ export async function initializeCheckout(
     bookingReference: string;
     customerName: string;
     customerEmail: string;
+    contact: string;
+    venue: string;
   },
 ) {
   const { storeId, storePassword } = credentials(env);
@@ -82,7 +85,8 @@ export async function initializeCheckout(
   if (environment !== env.SSLCOMMERZ_ENVIRONMENT) {
     throw new GatewayError("Payment environment does not match server configuration.");
   }
-  const apiOrigin = env.API_PUBLIC_ORIGIN ?? `http://localhost:${env.PORT}`;
+  const apiOrigin = env.API_PUBLIC_ORIGIN;
+  if (!apiOrigin) throw new GatewayError("SSLCOMMERZ callback origin is not configured.");
   const callbackBase = `${apiOrigin}/api/v1/payments/sslcommerz`;
   const form = new URLSearchParams({
     store_id: storeId,
@@ -94,10 +98,19 @@ export async function initializeCheckout(
     fail_url: `${callbackBase}/failure`,
     cancel_url: `${callbackBase}/cancel`,
     ipn_url: `${callbackBase}/ipn`,
-    cus_name: input.customerName,
+    cus_name: Array.from(input.customerName).slice(0, 50).join(""),
     cus_email: input.customerEmail,
-    cus_add1: "Bangladesh",
-    cus_city: "Dhaka",
+    cus_phone: input.contact.replace(/[^+0-9]/g, ""),
+    cus_add1: Array.from(input.venue).slice(0, 50).join(""),
+    cus_city: Array.from(
+      input.venue
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .at(-1) ?? input.venue,
+    )
+      .slice(0, 50)
+      .join(""),
     cus_country: "Bangladesh",
     shipping_method: "NO",
     product_name: `FeastWeave booking ${input.bookingReference}`,
@@ -127,8 +140,10 @@ export async function initializeCheckout(
     throw new GatewayError("SSLCOMMERZ returned an invalid checkout URL.");
   }
   if (
-    checkoutUrl.protocol !== "https:" ||
-    checkoutUrl.hostname !== new URL(providerOrigin(environment)).hostname
+    checkoutUrl.origin !== providerOrigin(environment) ||
+    checkoutUrl.username ||
+    checkoutUrl.password ||
+    checkoutUrl.href.length > 4096
   ) {
     throw new GatewayError("SSLCOMMERZ returned an untrusted checkout URL.");
   }
@@ -136,6 +151,9 @@ export async function initializeCheckout(
 }
 
 function queryUrl(env: Env, attempt: Transaction, parameter: "val_id" | "tran_id", value: string) {
+  if (attempt.environment !== env.SSLCOMMERZ_ENVIRONMENT) {
+    throw new GatewayError("Payment environment does not match server configuration.");
+  }
   const { storeId, storePassword } = credentials(env);
   const url = new URL(
     "/validator/api/" +
@@ -186,6 +204,8 @@ function factsMatch(
   );
 }
 
+const paymentReference = z.string().trim().min(1).max(160);
+
 export async function validateSuccess(
   env: Env,
   attempt: Transaction,
@@ -193,11 +213,16 @@ export async function validateSuccess(
 ): Promise<PaymentResult> {
   if (!/^[\w.-]{1,50}$/.test(validationId)) return { status: "Unknown" };
   const response = await getProviderResult(queryUrl(env, attempt, "val_id", validationId));
+  const reference = paymentReference.safeParse(response.bank_tran_id);
+  const method = paymentReference.safeParse(
+    response.card_type ?? response.card_brand ?? "SSLCOMMERZ",
+  );
   if (
     !["VALID", "VALIDATED"].includes(response.status ?? "") ||
     response.val_id !== validationId ||
     !factsMatch(response, attempt) ||
-    !response.bank_tran_id
+    !reference.success ||
+    !method.success
   ) {
     return { status: "Unknown" };
   }
@@ -208,8 +233,8 @@ export async function validateSuccess(
     amountMinor: amountMinor(response.amount!)!,
     currency: response.currency!,
     risk: clearRisk(response.risk_level) ? "clear" : "high",
-    providerReference: response.bank_tran_id,
-    method: response.card_type ?? response.card_brand ?? "SSLCOMMERZ",
+    providerReference: reference.data,
+    method: method.data,
   };
 }
 
@@ -220,7 +245,7 @@ export async function queryTransaction(env: Env, attempt: Transaction): Promise<
   const matches = data.element ?? [];
   if (data.APIConnect !== "DONE" || matches.length !== 1) return { status: "Unknown" };
   const response = matches[0]!;
-  if (!factsMatch({ ...response, currency_type: response.currency }, attempt)) {
+  if (!factsMatch(response, attempt)) {
     return { status: "Unknown" };
   }
   const common = {
@@ -231,13 +256,15 @@ export async function queryTransaction(env: Env, attempt: Transaction): Promise<
     risk: clearRisk(response.risk_level) ? ("clear" as const) : ("high" as const),
   };
   if (["VALID", "VALIDATED"].includes(response.status ?? "")) {
+    if (response.risk_level !== undefined && !clearRisk(response.risk_level))
+      return { status: "Unknown" };
     return response.val_id ? validateSuccess(env, attempt, response.val_id) : { status: "Unknown" };
   }
-  if (["FAILED", "CANCELLED", "EXPIRED", "UNATTEMPTED"].includes(response.status ?? "")) {
+  if (["FAILED", "CANCELLED", "EXPIRED"].includes(response.status ?? "")) {
     const reason =
       response.status === "CANCELLED"
         ? "cancelled"
-        : response.status === "EXPIRED" || response.status === "UNATTEMPTED"
+        : response.status === "EXPIRED"
           ? "expired"
           : "failed";
     return { ...common, status: "Failed", reason };

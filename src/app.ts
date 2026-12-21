@@ -10,19 +10,31 @@ import { analyticsRouter } from "./modules/analytics/analytics.routes.js";
 import { adminRouter } from "./modules/admin/admin.routes.js";
 import { mountAuth } from "./modules/auth/auth.routes.js";
 import { protectedRouter } from "./modules/auth/protected.routes.js";
+import { savedRouter } from "./modules/catalogue/saved.routes.js";
+import { reviewRouter } from "./modules/reviews/review.routes.js";
 import { catalogueRouter } from "./modules/catalogue/catalogue.routes.js";
 import { categoryRouter } from "./modules/categories/category.routes.js";
 import { bookingRouter } from "./modules/bookings/booking.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
 import { mediaRouter } from "./modules/media/media.routes.js";
 import { packageRouter } from "./modules/packages/package.routes.js";
-import { bookingCheckoutRouter, paymentRouter } from "./modules/payments/payment.routes.js";
+import { paymentRouter } from "./modules/payments/payment.routes.js";
 import { assistantRateLimit, assistantRouter } from "./modules/assistant/assistant.routes.js";
 
 export function createApp(env: Env, logger: Logger, db?: Db) {
   const app = express();
   app.disable("x-powered-by");
   app.use(requestLogger(logger));
+  app.use((_req, res, next) => {
+    res.set({
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
+      "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+    });
+    if (env.NODE_ENV === "production") res.set("Strict-Transport-Security", "max-age=31536000");
+    next();
+  });
   app.use(
     cors({
       origin: [env.CLIENT_ORIGIN],
@@ -64,9 +76,10 @@ export function createApp(env: Env, logger: Logger, db?: Db) {
   app.use("/api/v1", adminRouter(env, auth, db));
   app.use("/api/v1/management/packages", packageRouter(env, auth, db));
   app.use("/api/v1/bookings", bookingRouter(env, auth, db));
-  app.use("/api/v1/bookings", bookingCheckoutRouter(env, auth, db));
   app.use("/api/v1/analytics", analyticsRouter(env, auth, db));
   app.use("/api/v1/payments", paymentRouter(env, auth, db));
+  app.use("/api/v1/me/wishlist", savedRouter(env, auth, db));
+  app.use("/api/v1/reviews", reviewRouter(env, auth, db));
   app.use("/api/v1", protectedRouter(env, auth, db));
   app.use(notFound);
   app.use(errorHandler);

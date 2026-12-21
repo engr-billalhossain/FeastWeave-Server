@@ -4,7 +4,7 @@ import { atomic } from "../../db/connection.js";
 import { collection, type AuditLog, type BookingIssue, type Profile } from "../../db/models.js";
 import { normalizeName } from "../../db/names.js";
 import { ApiError } from "../../middleware/error-handler.js";
-import type { Auth } from "../auth/auth.js";
+import { expireSessions } from "../auth/identity.js";
 import { bookingView } from "../bookings/booking.service.js";
 import type {
   bookingFilters,
@@ -57,82 +57,169 @@ function audit(
   return collection(db, "auditLogs").insertOne(log, { session });
 }
 
-function safeUser(user: { id: string; name: string; email: string; image?: string | null } | null) {
-  if (!user) return null;
-  return { id: user.id, name: user.name, email: user.email, image: user.image ?? null };
-}
+type DirectoryEntry = {
+  id: string;
+  role: Profile["role"];
+  active: boolean;
+  version: number;
+  createdAt: Date;
+  user: { id: string; name: string; email: string; image: string | null } | null;
+  business: {
+    id: string;
+    name: string;
+    description: string;
+    phone: string;
+    address: string;
+    authorized: boolean;
+  } | null;
+  packageCount: number;
+  bookingCount: number;
+};
 
-async function userView(db: Db, auth: Auth, profile: Profile) {
-  const { internalAdapter } = await auth.$context;
-  const [user, business, packageCount, bookingCount] = await Promise.all([
-    internalAdapter.findUserById(profile.userId),
-    collection(db, "businesses").findOne({ managerId: profile._id }),
-    profile.role === "Manager"
-      ? collection(db, "packages").countDocuments({ managerId: profile._id, archivedAt: null })
-      : Promise.resolve(0),
-    profile.role === "Manager"
-      ? collection(db, "bookings").countDocuments({ managerId: profile._id })
-      : Promise.resolve(0),
-  ]);
+// Match Better Auth's BSON identity representation without bringing credentials,
+// sessions or unrelated provider fields into the directory.
+const identityStages = [
+  {
+    $set: {
+      identityId: { $convert: { input: "$userId", to: "objectId", onError: null, onNull: null } },
+    },
+  },
+  {
+    $lookup: {
+      from: "user",
+      localField: "identityId",
+      foreignField: "_id",
+      as: "identity",
+      pipeline: [
+        {
+          $project: {
+            _id: 0,
+            id: { $toString: "$_id" },
+            name: 1,
+            email: 1,
+            image: { $ifNull: ["$image", null] },
+          },
+        },
+      ],
+    },
+  },
+  { $set: { user: { $ifNull: [{ $first: "$identity" }, null] } } },
+  { $unset: ["identity", "identityId"] },
+];
+
+function relatedCount(
+  from: "packages" | "bookings",
+  foreignField: "customerId" | "managerId",
+  as: string,
+) {
   return {
-    id: profile._id.toHexString(),
-    user: safeUser(user),
-    role: profile.role,
-    active: profile.active,
-    version: profile.version,
-    createdAt: profile.createdAt.toISOString(),
-    business: business
-      ? {
-          id: business._id.toHexString(),
-          name: business.name,
-          description: business.description,
-          phone: business.phone,
-          address: business.address,
-          authorized: business.authorized,
-        }
-      : null,
-    packageCount,
-    bookingCount,
+    $lookup: {
+      from,
+      localField: "_id",
+      foreignField,
+      as,
+      pipeline: [
+        ...(from === "packages" ? [{ $match: { archivedAt: null } }] : []),
+        { $count: "n" },
+      ],
+    },
   };
 }
 
-export async function listUsers(db: Db, auth: Auth, filters: UserFilters) {
+export async function listUsers(db: Db, filters: UserFilters, id?: ObjectId) {
   const query: Document = {};
+  if (id) query._id = id;
   if (filters.role) query.role = filters.role;
   if (filters.active !== undefined) query.active = filters.active;
-  const term = filters.search ? normalizeName(filters.search) : "";
-  const profiles = collection(db, "profiles");
-  if (!term) {
-    const [candidates, total] = await Promise.all([
-      profiles
-        .find(query)
-        .sort({ createdAt: -1, _id: -1 })
-        .skip((filters.page - 1) * filters.pageSize)
-        .limit(filters.pageSize)
-        .toArray(),
-      profiles.countDocuments(query),
-    ]);
-    return {
-      data: await Promise.all(candidates.map((profile) => userView(db, auth, profile))),
-      meta: {
-        page: filters.page,
-        pageSize: filters.pageSize,
-        total,
-        totalPages: Math.ceil(total / filters.pageSize),
+  const term = normalizeName(filters.search ?? "");
+  const literal = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll(" ", "\\s+");
+  // Search needs identity before paging. Counts and business details are only
+  // evaluated for the requested page, including in the search case.
+  const result = await collection(db, "profiles")
+    .aggregate<{ rows: DirectoryEntry[]; counts: { total: number }[] }>([
+      { $match: query },
+      { $sort: { createdAt: -1, _id: -1 } },
+      ...(term
+        ? [
+            ...identityStages,
+            {
+              $match: {
+                $expr: {
+                  $regexMatch: {
+                    input: { $ifNull: [{ $concat: ["$user.name", " ", "$user.email"] }, ""] },
+                    regex: literal,
+                    options: "i",
+                  },
+                },
+              },
+            },
+          ]
+        : []),
+      {
+        $facet: {
+          counts: [{ $count: "total" }],
+          rows: [
+            { $skip: (filters.page - 1) * filters.pageSize },
+            { $limit: filters.pageSize },
+            ...(!term ? identityStages : []),
+            {
+              $lookup: {
+                from: "businesses",
+                localField: "_id",
+                foreignField: "managerId",
+                as: "business",
+                pipeline: [
+                  {
+                    $project: {
+                      _id: 0,
+                      id: { $toString: "$_id" },
+                      name: 1,
+                      description: 1,
+                      phone: 1,
+                      address: 1,
+                      authorized: 1,
+                    },
+                  },
+                ],
+              },
+            },
+            relatedCount("packages", "managerId", "packages"),
+            relatedCount("bookings", "managerId", "bookings"),
+            relatedCount("bookings", "customerId", "requests"),
+            {
+              $project: {
+                _id: 0,
+                id: { $toString: "$_id" },
+                user: 1,
+                role: 1,
+                active: 1,
+                version: 1,
+                createdAt: 1,
+                business: { $ifNull: [{ $first: "$business" }, null] },
+                packageCount: {
+                  $cond: [
+                    { $eq: ["$role", "Manager"] },
+                    { $ifNull: [{ $first: "$packages.n" }, 0] },
+                    0,
+                  ],
+                },
+                bookingCount: {
+                  $cond: [
+                    { $eq: ["$role", "Manager"] },
+                    { $ifNull: [{ $first: "$bookings.n" }, 0] },
+                    { $ifNull: [{ $first: "$requests.n" }, 0] },
+                  ],
+                },
+              },
+            },
+          ],
+        },
       },
-    };
-  }
-  const candidates = await profiles.find(query).sort({ createdAt: -1, _id: -1 }).toArray();
-  const hydrated = await Promise.all(
-    candidates.map(async (profile) => userView(db, auth, profile)),
-  );
-  const matched = hydrated.filter(({ user }) =>
-    user ? normalizeName(user.name + " " + user.email).includes(term) : false,
-  );
-  const total = matched.length;
-  const start = (filters.page - 1) * filters.pageSize;
+    ])
+    .next();
+  const total = result?.counts[0]?.total ?? 0;
   return {
-    data: matched.slice(start, start + filters.pageSize),
+    data: result?.rows ?? [],
     meta: {
       page: filters.page,
       pageSize: filters.pageSize,
@@ -142,10 +229,70 @@ export async function listUsers(db: Db, auth: Auth, filters: UserFilters) {
   };
 }
 
-export async function getUser(db: Db, auth: Auth, id: ObjectId) {
-  const profile = await collection(db, "profiles").findOne({ _id: id });
-  if (!profile) throw new ApiError(404, "NOT_FOUND", "Account not found.");
-  return userView(db, auth, profile);
+export async function getUser(db: Db, id: ObjectId) {
+  const { data } = await listUsers(db, { page: 1, pageSize: 1 }, id);
+  if (!data[0]) throw new ApiError(404, "NOT_FOUND", "Account not found.");
+  return data[0];
+}
+
+async function requireNoCommitments(db: Db, session: ClientSession, current: Profile) {
+  const id = current._id;
+  const open = await collection(db, "bookings").findOne(
+    {
+      ...(current.role === "Customer" ? { customerId: id } : { managerId: id }),
+      $or: [
+        { bookingStatus: { $in: ["Pending", "Confirmed", "Preparation", "In Progress"] } },
+        { bookingStatus: "Completed", paymentStatus: { $in: ["Pending", "Failed"] } },
+        { reconciliationRequired: true },
+      ],
+    },
+    { session, projection: { _id: 1 } },
+  );
+  if (open)
+    throw new ApiError(
+      409,
+      "OPEN_COMMITMENTS",
+      "Resolve open bookings and outstanding balances before changing roles.",
+    );
+}
+
+// Operator-only first enrollment. Serialize with the same guard as role changes.
+// Seed principals have no login, so they cannot serve as the initial operator.
+export async function bootstrapAdmin(db: Db, userId: string) {
+  if (!/^[a-f0-9]{24}$/.test(userId)) throw new Error("Expected a Better Auth user ID.");
+  return atomic(db, async (session) => {
+    await serializeAdminChanges(db, session);
+    const profiles = collection(db, "profiles");
+    if (await profiles.findOne({ role: "Admin", userId: { $not: /^dev:/ } }, { session }))
+      throw new Error("Administrator already enrolled.");
+    const user = await db
+      .collection("user")
+      .findOne(
+        { _id: new ObjectId(userId), emailVerified: true },
+        { session, projection: { _id: 1 } },
+      );
+    const current = await profiles.findOne({ userId, role: "Customer", active: true }, { session });
+    if (!user || !current) throw new Error("Expected a verified active customer.");
+    await requireNoCommitments(db, session, current);
+    await profiles.updateOne(
+      { _id: current._id },
+      {
+        $set: { role: "Admin", updatedAt: new Date() },
+        $inc: { version: 1, authorizationVersion: 1 },
+      },
+      { session },
+    );
+    await expireSessions(db, session, userId);
+    await audit(
+      db,
+      session,
+      { actorId: current._id, requestId: "bootstrap-" + new ObjectId().toHexString() },
+      "profile",
+      current._id,
+      "First administrator enrolled",
+      "Database operator enrollment",
+    );
+  });
 }
 
 export async function updateUserRole(
@@ -183,6 +330,9 @@ export async function updateUserRole(
       }
     }
 
+    if (current.role === "Customer" || current.role === "Manager") {
+      await requireNoCommitments(db, session, current);
+    }
     const now = new Date();
     const businessCollection = collection(db, "businesses");
     const existingBusiness = await businessCollection.findOne({ managerId: id }, { session });
@@ -245,6 +395,7 @@ export async function updateUserRole(
     );
     if (!saved)
       throw new ApiError(412, "STALE_VERSION", "This account changed. Reload and try again.");
+    await expireSessions(db, session, current.userId);
     await audit(
       db,
       session,
@@ -335,6 +486,7 @@ export function updateManagerAccess(
         );
       }
     }
+    if (current.active !== profileUpdate.active) await expireSessions(db, session, current.userId);
     const action = [
       input.active !== undefined
         ? input.active
@@ -360,9 +512,17 @@ export async function listBookings(db: Db, filters: BookingFilters) {
   if (filters.eventDate) query.eventDate = filters.eventDate;
   if (filters.bookingStatus) query.bookingStatus = filters.bookingStatus;
   if (filters.paymentStatus) query.paymentStatus = filters.paymentStatus;
+  if (filters.awaitingPayment) {
+    query.bookingStatus = "Completed";
+    query.paymentStatus = { $in: ["Pending", "Failed"] };
+  }
   if (filters.search) {
     const literal = normalizeName(filters.search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    query.normalizedCustomerName = { $regex: literal };
+    query.$or = [
+      { normalizedCustomerName: { $regex: literal } },
+      { reference: { $regex: literal, $options: "i" } },
+      { "snapshot.name": { $regex: literal, $options: "i" } },
+    ];
   }
   const bookings = collection(db, "bookings");
   const [rows, total] = await Promise.all([
@@ -540,26 +700,26 @@ export function packageModeration(
     if (current.version !== version) {
       throw new ApiError(412, "STALE_VERSION", "This package changed. Reload and try again.");
     }
+    if (current.archivedAt)
+      throw new ApiError(409, "PACKAGE_ARCHIVED", "An archived package cannot be changed.");
     const nextModeration = input.moderation ?? current.moderation;
     if (nextModeration === "Blocked" && input.visibility === "Public") {
       throw new ApiError(422, "INVALID_MODERATION", "Blocked packages cannot be publicly visible.");
     }
     const visibility = input.moderation === "Blocked" ? "Hidden" : input.visibility;
     if (visibility === "Public" && nextModeration !== "Blocked") {
-      const [manager, business, category] = await Promise.all([
-        collection(db, "profiles").findOne(
-          { _id: current.managerId, role: "Manager", active: true },
-          { session },
-        ),
-        collection(db, "businesses").findOne(
-          { _id: current.businessId, authorized: true },
-          { session },
-        ),
-        collection(db, "categories").findOne(
-          { _id: current.categoryId, active: true },
-          { session },
-        ),
-      ]);
+      const manager = await collection(db, "profiles").findOne(
+        { _id: current.managerId, role: "Manager", active: true },
+        { session },
+      );
+      const business = await collection(db, "businesses").findOne(
+        { _id: current.businessId, managerId: current.managerId, authorized: true },
+        { session },
+      );
+      const category = await collection(db, "categories").findOne(
+        { _id: current.categoryId, active: true },
+        { session },
+      );
       if (!manager || !business || !category) {
         throw new ApiError(
           409,
@@ -568,7 +728,21 @@ export function packageModeration(
         );
       }
     }
+    const { correction } = input;
+    if (
+      correction &&
+      (current.menu.length !== correction.menu.length ||
+        current.menu.some((row, index) => !row.itemId.equals(correction.menu[index]?.itemId)))
+    ) {
+      throw new ApiError(422, "INVALID_MENU", "Keep the original menu items and their order.");
+    }
     const changes: Document = {
+      ...(input.featured !== undefined && { featured: input.featured }),
+      ...(correction && {
+        ...correction,
+        normalizedName: normalizeName(correction.name),
+        menu: current.menu.map((row, index) => ({ ...row, ...correction.menu[index] })),
+      }),
       updatedAt: new Date(),
       ...(visibility !== undefined && { visibility }),
       ...(input.moderation !== undefined && { moderation: input.moderation }),
@@ -583,9 +757,15 @@ export function packageModeration(
       throw new ApiError(412, "STALE_VERSION", "This package changed. Reload and try again.");
     const action = input.archived
       ? "Package archived"
-      : input.moderation
-        ? "Package moderation changed to " + input.moderation
-        : "Package visibility changed to " + (visibility ?? current.visibility);
+      : correction
+        ? "Package content corrected"
+        : input.featured !== undefined
+          ? input.featured
+            ? "Package featured"
+            : "Feature removed"
+          : input.moderation
+            ? "Package moderation changed to " + input.moderation
+            : "Package visibility changed to " + (visibility ?? current.visibility);
     await audit(db, session, context, "package", id, action, input.reason);
     return {
       id: updated._id.toHexString(),

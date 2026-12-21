@@ -6,7 +6,7 @@ import type { Db } from "mongodb";
 import type { Logger } from "pino";
 import type { Env } from "../../config/env.js";
 import { collection } from "../../db/models.js";
-import { passwordEmails, resetMinutes } from "./password-email.js";
+import { passwordEmails, resetMinutes, verificationEmails } from "./password-email.js";
 
 const day = 24 * 60 * 60;
 
@@ -56,6 +56,7 @@ export function createAuth(db: Db, env: Env, logger?: Logger) {
     verification: {
       storeIdentifier: { default: "plain", overrides: { "reset-password:": "hashed" } },
     },
+    ...verificationEmails(env, logger),
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 8,
@@ -109,7 +110,13 @@ export function createAuth(db: Db, env: Env, logger?: Logger) {
       customSession(async ({ user, session }) => {
         const { role } = await activeProfile(user.id);
         return {
-          user: { id: user.id, name: user.name, email: user.email, image: user.image },
+          user: {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            emailVerified: user.emailVerified,
+            image: user.image,
+          },
           session: { expiresAt: session.expiresAt },
           role,
         };

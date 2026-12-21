@@ -72,7 +72,7 @@ export function packagePhotoUrl(offer: PublicOffer, imageId: ObjectId | null) {
   return publicImageUrl(photo?.url);
 }
 
-function card(offer: PublicOffer) {
+export function card(offer: PublicOffer) {
   return {
     id: offer._id,
     name: offer.name,

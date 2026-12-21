@@ -56,11 +56,11 @@ export function adminRouter(env: Env, auth: Auth | null, db?: Db) {
 
   router.get("/admin/users", async (req, res) => {
     const filters = parse(userFilters, req.query, "INVALID_FILTERS", "user filter");
-    res.set("Cache-Control", "private, no-store").json(await service.listUsers(db, auth, filters));
+    res.set("Cache-Control", "private, no-store").json(await service.listUsers(db, filters));
   });
 
   router.get("/admin/users/:id", async (req, res) => {
-    sendVersioned(res, await service.getUser(db, auth, id(req.params.id, "account")));
+    sendVersioned(res, await service.getUser(db, id(req.params.id, "account")));
   });
 
   router.post("/admin/users/:id/promotions", async (req, res) => {
@@ -82,7 +82,7 @@ export function adminRouter(env: Env, auth: Auth | null, db?: Db) {
     }
     res
       .set("Cache-Control", "private, no-store")
-      .json(await service.listUsers(db, auth, { ...filters, role: "Manager" }));
+      .json(await service.listUsers(db, { ...filters, role: "Manager" }));
   });
 
   router.patch("/admin/managers/:id/access", async (req, res) => {

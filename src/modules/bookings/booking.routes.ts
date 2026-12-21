@@ -11,6 +11,7 @@ import {
 import { ApiError } from "../../middleware/error-handler.js";
 import type { Auth } from "../auth/auth.js";
 import * as service from "./booking.service.js";
+import { bookingCheckoutRouter } from "../payments/payment.routes.js";
 import {
   bookingFilters,
   bookingId,
@@ -111,5 +112,6 @@ export function bookingRouter(env: Env, auth: Auth | null, db?: Db) {
     res.status(201).json({ data });
   });
 
+  router.use(bookingCheckoutRouter(env, db));
   return router;
 }

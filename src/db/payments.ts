@@ -1,5 +1,6 @@
 import { MongoServerError, ObjectId, type Db } from "mongodb";
 import { z } from "zod";
+import { supportsCheckout } from "./amount.js";
 import { recordActivity, requireProfile } from "./activity.js";
 import { idempotencyKey } from "./bookings.js";
 import { atomic } from "./connection.js";
@@ -65,7 +66,7 @@ export async function reservePayment(
   return atomic(db, async (session) => {
     await requireProfile(db, session, customerId, "Customer");
     const attempts = collection(db, "transactions");
-    const existing = await attempts.findOne(intent, { session });
+    const existing = await attempts.findOne({ ...intent, customerId }, { session });
     if (existing) {
       if (!existing.customerId.equals(customerId) || existing.environment !== environment) {
         throw new PaymentError(409, "CHECKOUT_KEY_CONFLICT", "Checkout key conflict.");
@@ -88,7 +89,7 @@ export async function reservePayment(
     ) {
       throw new PaymentError(409, "PAYMENT_UNAVAILABLE", "Booking unavailable for payment.");
     }
-    if (original.snapshot.totalMinor < 1000n || original.snapshot.totalMinor > 50_000_000n) {
+    if (!supportsCheckout(original.snapshot.totalMinor)) {
       throw new PaymentError(
         422,
         "PAYMENT_AMOUNT_UNSUPPORTED",

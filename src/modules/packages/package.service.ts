@@ -1,4 +1,5 @@
 import { ObjectId, type ClientSession, type Db } from "mongodb";
+import { supportsCheckout } from "../../db/amount.js";
 import { atomic } from "../../db/connection.js";
 import type { CateringPackage, Profile } from "../../db/models.js";
 import { normalizeName } from "../../db/names.js";
@@ -90,8 +91,12 @@ async function validateOffer(
   offer: CateringPackage,
   previousCategoryId?: ObjectId,
 ) {
-  if (offer.unitPriceMinor * BigInt(offer.minGuests) > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new ApiError(422, "INVALID_PRICE", "The minimum booking total is too large.");
+  if (!supportsCheckout(offer.unitPriceMinor * BigInt(offer.minGuests))) {
+    throw new ApiError(
+      422,
+      "INVALID_PRICE",
+      "The minimum booking total must be between BDT 10 and BDT 500,000.",
+    );
   }
   const assigning = !offer.categoryId.equals(previousCategoryId);
   if (!(await repository.activeCategory(db, session, offer.categoryId, assigning))) {
@@ -168,6 +173,17 @@ export function update(
 ) {
   return atomic(db, async (session) => {
     const current = await currentOffer(db, session, context.actorId, id, version);
+    if (
+      current.moderation === "Blocked" &&
+      patch.visibility === "Public" &&
+      current.visibility !== "Public"
+    ) {
+      throw new ApiError(
+        409,
+        "PACKAGE_BLOCKED",
+        "An administrator must lift the block before publication.",
+      );
+    }
     const changes = {
       ...patch,
       normalizedName: normalizeName(patch.name ?? current.name),

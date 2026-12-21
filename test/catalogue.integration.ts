@@ -12,8 +12,10 @@ import { connectDatabase } from "../src/db/connection.js";
 import { collection } from "../src/db/models.js";
 import { normalizeName } from "../src/db/names.js";
 import { setupDatabase } from "../src/db/schema.js";
-import { seedDevelopment } from "../src/db/seed.js";
+import { attachmentUrl } from "../src/modules/catalogue/media.js";
+import { seedDevelopment, seedSampleCatalogue } from "../src/db/seed.js";
 
+const env = parseEnv({ NODE_ENV: "test", BETTER_AUTH_SECRET: "test-only-".repeat(5) });
 let replica: MongoMemoryReplSet;
 let db: Db;
 let server: Server;
@@ -26,7 +28,6 @@ before(async () => {
   });
   db = await connectDatabase({ uri: replica.getUri(), name: "catalogue_test" });
   await setupDatabase(db);
-  const env = parseEnv({ NODE_ENV: "test", BETTER_AUTH_SECRET: "test-only-".repeat(5) });
   server = createApp(env, pino({ level: "silent" }), db).listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -205,4 +206,42 @@ test("only consented, published feedback tied to the paying customer can appear"
     { $set: { published: true, customerId: review._id } },
   );
   assert.deepEqual(await list(), []);
+});
+
+test("sample catalogue seeding publishes 30 unique-photo packages evenly across categories", async () => {
+  const seedDb = db.client.db("sample_catalogue_test");
+  await setupDatabase(seedDb);
+  await seedDevelopment(seedDb, "test");
+  await seedSampleCatalogue(seedDb, "test");
+  await seedSampleCatalogue(seedDb, "test");
+
+  const packages = await collection(seedDb, "packages").find().toArray();
+  const categories = new Map(
+    (await collection(seedDb, "categories").find().toArray()).map((item) => [
+      item._id.toHexString(),
+      item.name,
+    ]),
+  );
+  const media = new Map(
+    (await collection(seedDb, "media").find().toArray()).map((item) => [
+      item._id.toHexString(),
+      item,
+    ]),
+  );
+  assert.equal(packages.length, 30);
+  const counts: Record<string, number> = {};
+  const covers: string[] = [];
+  for (const pkg of packages) {
+    const category = categories.get(pkg.categoryId.toHexString());
+    assert.ok(category);
+    counts[category] = (counts[category] ?? 0) + 1;
+    const photo = media.get(pkg.imageIds[0]!.toHexString());
+    assert.ok(photo);
+    const cover = attachmentUrl(photo, "package");
+    assert.ok(cover);
+    assert.equal(new URL(cover).hostname, "images.unsplash.com");
+    covers.push(cover);
+  }
+  assert.deepEqual(counts, { Banquet: 15, Lunch: 15 });
+  assert.equal(new Set(covers).size, 30);
 });

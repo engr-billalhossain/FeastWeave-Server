@@ -23,7 +23,7 @@ const envSchema = z
     RESEND_API_KEY: z.string().trim().min(1).optional(),
     RESEND_FROM_EMAIL: z.string().trim().pipe(z.email()).optional(),
     GEMINI_API_KEY: z.string().trim().min(1).optional(),
-    GEMINI_MODEL: z.string().trim().min(1).max(80).default("gemini-2.5-flash"),
+    GEMINI_MODEL: z.string().trim().min(1).max(80).default("gemini-3.5-flash-lite"),
     MONGODB_URI: z
       .string()
       .regex(/^mongodb(?:\+srv)?:\/\/\S+$/, "Expected a MongoDB URI")
@@ -57,13 +57,14 @@ const envSchema = z
     (env) => env.SSLCOMMERZ_ENVIRONMENT !== "live" || env.NODE_ENV === "production",
     "SSLCOMMERZ live mode is only available in production.",
   )
-  .refine(
-    (env) =>
-      env.NODE_ENV !== "production" ||
-      !env.SSLCOMMERZ_STORE_ID ||
-      Boolean(env.API_PUBLIC_ORIGIN?.startsWith("https://")),
-    "API_PUBLIC_ORIGIN must use HTTPS when SSLCOMMERZ is enabled in production.",
-  )
+  .refine((env) => {
+    if (!env.SSLCOMMERZ_STORE_ID) return true;
+    const callback = env.API_PUBLIC_ORIGIN && URL.parse(env.API_PUBLIC_ORIGIN);
+    if (!callback) return false;
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(callback.hostname);
+    if (local) return env.NODE_ENV !== "production" && env.SSLCOMMERZ_ENVIRONMENT === "sandbox";
+    return callback.protocol === "https:";
+  }, "Set API_PUBLIC_ORIGIN to the HTTPS API origin or use localhost for local sandbox checkout.")
   .refine(
     (env) => env.NODE_ENV !== "production" || Boolean(env.BETTER_AUTH_SECRET),
     "BETTER_AUTH_SECRET is required in production.",

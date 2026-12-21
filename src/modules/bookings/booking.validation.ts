@@ -31,7 +31,11 @@ export const createBooking = z.strictObject({
   contact: z
     .string()
     .trim()
-    .regex(/^\+?[0-9][0-9 ()-]{5,30}[0-9]$/, "Enter a valid contact number."),
+    .regex(/^\+?[0-9][0-9 ()-]{5,30}[0-9]$/, "Enter a valid contact number.")
+    .refine((value) => {
+      const digits = value.replace(/\D/g, "").length;
+      return digits >= 7 && digits <= 15;
+    }, "Use 7 to 15 digits."),
   specialRequirements: z.string().trim().max(2000).default(""),
 });
 
@@ -39,9 +43,12 @@ export const decision = z.strictObject({
   decision: z.enum(["accept", "reject"]),
 });
 
-export const progress = z.strictObject({
-  stage: z.enum(["Preparation", "In Progress", "Completed"]),
-});
+const stage = z.enum(["Preparation", "In Progress", "Completed"]);
+// Keep existing API clients compatible with the documented manager contract.
+export const progress = z.union([
+  z.strictObject({ stage }),
+  z.strictObject({ nextStatus: stage }).transform(({ nextStatus }) => ({ stage: nextStatus })),
+]);
 
 export const review = z.strictObject({
   rating: z.int().min(1).max(5),
@@ -61,7 +68,9 @@ export const bookingFilters = z.strictObject({
   eventDate: z.iso.date().optional(),
   bookingStatus: z.enum(stages).optional(),
   paymentStatus: z.enum(payments).optional(),
-  view: z.enum(["requests", "events"]).optional(),
+  view: z.enum(["requests", "events", "calendar"]).optional(),
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
   awaitingPayment: z
     .enum(["true", "false"])
     .transform((value) => value === "true")

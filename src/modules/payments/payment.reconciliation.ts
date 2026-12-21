@@ -31,7 +31,11 @@ export async function verifyAndApply(
 export async function reconcileDuePayments(db: Db, env: Env) {
   if (!env.SSLCOMMERZ_STORE_ID || !env.SSLCOMMERZ_STORE_PASSWORD) return 0;
   const due = await collection(db, "transactions")
-    .find({ open: true, nextCheckAt: { $lte: new Date() } })
+    .find({
+      environment: env.SSLCOMMERZ_ENVIRONMENT,
+      open: true,
+      nextCheckAt: { $lte: new Date() },
+    })
     .sort({ nextCheckAt: 1, _id: 1 })
     .limit(20)
     .toArray();

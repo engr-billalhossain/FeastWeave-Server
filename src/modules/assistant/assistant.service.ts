@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Db, Document } from "mongodb";
+import { maximumAmount, minimumAmount } from "../../db/amount.js";
 import { collection } from "../../db/models.js";
 import {
   packageMediaLookup,
@@ -206,7 +207,13 @@ export async function findEligiblePackages(db: Db, input: AssistantRequest) {
       ],
     };
   }
-  const maxUnitPrice = BigInt(budgetMinor) / BigInt(guestCount);
+  const guests = BigInt(guestCount);
+  const budget = BigInt(budgetMinor);
+  // Round the per-guest bounds inward so the final total is bookable.
+  const unitPriceMinor = {
+    $gte: (minimumAmount + guests - 1n) / guests,
+    $lte: (budget < maximumAmount ? budget : maximumAmount) / guests,
+  };
   const preferences = preferenceProfile(input.preferences);
   const terms = preferences.positive;
   const preferenceFilters = [
@@ -220,12 +227,12 @@ export async function findEligiblePackages(db: Db, input: AssistantRequest) {
         $facet: {
           total: [{ $count: "count" }],
           guestFit: [{ $match: { minGuests: { $lte: guestCount } } }, { $count: "count" }],
-          budgetFit: [{ $match: { unitPriceMinor: { $lte: maxUnitPrice } } }, { $count: "count" }],
+          budgetFit: [{ $match: { unitPriceMinor } }, { $count: "count" }],
           eligible: [
             {
               $match: {
                 minGuests: { $lte: guestCount },
-                unitPriceMinor: { $lte: maxUnitPrice },
+                unitPriceMinor,
                 ...(preferenceFilters.length && { $and: preferenceFilters }),
               },
             },
@@ -249,7 +256,7 @@ export async function findEligiblePackages(db: Db, input: AssistantRequest) {
         : guestFit === 0
           ? "No published, available package meets the minimum guest count for this event."
           : budgetFit === 0
-            ? "No published, available package fits the total budget at its current per-guest price."
+            ? "No published, available package fits both your budget and the booking limits for this guest count."
             : preferenceFilters.length
               ? "No published, available package matches those menu preferences within the guest count and total budget."
               : "No published, available package meets both the guest count and total budget.";

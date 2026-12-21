@@ -73,10 +73,14 @@ async function register(name: string) {
   return { cookie, token, claims, profile };
 }
 
-function request(token: string, path = "/me", body?: object) {
+function request(token: string, path = "/me", body?: object, headers: Record<string, string> = {}) {
   return fetch(base + "/api/v1" + path, {
     method: body ? "PATCH" : "GET",
-    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+      ...headers,
+    },
     body: JSON.stringify(body),
   });
 }
@@ -266,4 +270,189 @@ test("notification writes are atomic and recipient-only, even for admins", async
   const expected = { data: { id: String(notice._id), readAt: saved.readAt.toISOString() } };
   assert.deepEqual(await first.json(), expected);
   assert.deepEqual(await (await request(owner.token, path, {})).json(), expected);
+});
+
+test("notification listing is paged, private and recipient-scoped", async () => {
+  const owner = await register("Lamia");
+  const other = await register("Nadia");
+  const bookingId = new ObjectId();
+  const notices = collection(db, "notifications");
+  const unreadId = new ObjectId();
+  await notices.insertOne({
+    _id: unreadId,
+    recipientId: owner.profile._id,
+    eventKey: "test:unread",
+    type: "booking",
+    bookingId,
+    summary: "Booking accepted",
+    createdAt: new Date("2025-01-02T00:00:00.000Z"),
+    readAt: null,
+  });
+  await notices.insertOne({
+    _id: new ObjectId(),
+    recipientId: owner.profile._id,
+    eventKey: "test:read",
+    type: "payment",
+    bookingId,
+    summary: "Payment verified",
+    createdAt: new Date("2025-01-01T00:00:00.000Z"),
+    readAt: new Date("2025-01-01T01:00:00.000Z"),
+  });
+  await notices.insertOne({
+    _id: new ObjectId(),
+    recipientId: other.profile._id,
+    eventKey: "test:other",
+    type: "payment",
+    bookingId,
+    summary: "Payment verified",
+    createdAt: new Date("2025-01-03T00:00:00.000Z"),
+    readAt: null,
+  });
+  const response = await request(owner.token, "/notifications?page=1&pageSize=1&unread=true");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control")!, /no-store/);
+  assert.deepEqual(await response.json(), {
+    data: [
+      {
+        id: String(unreadId),
+        bookingId: String(bookingId),
+        type: "booking",
+        summary: "Booking accepted",
+        createdAt: "2025-01-02T00:00:00.000Z",
+        readAt: null,
+      },
+    ],
+    meta: { page: 1, pageSize: 1, total: 1, totalPages: 1 },
+  });
+  const readOnly = await request(owner.token, "/notifications?unread=false");
+  assert.equal(readOnly.status, 200);
+  const readOnlyPage = z
+    .object({
+      meta: z.object({
+        page: z.number(),
+        pageSize: z.number(),
+        total: z.number(),
+        totalPages: z.number(),
+      }),
+    })
+    .parse(await readOnly.json());
+  assert.deepEqual(readOnlyPage.meta, {
+    page: 1,
+    pageSize: 10,
+    total: 1,
+    totalPages: 1,
+  });
+  await denied(await request(owner.token, "/notifications?unknown=true"), 422);
+});
+
+test("manager business updates validate versions, ownership and safe business media", async () => {
+  const manager = await register("Mariam");
+  const other = await register("Sadia");
+  await collection(db, "profiles").updateOne(
+    { _id: manager.profile._id },
+    { $set: { role: "Manager" } },
+  );
+  const business = await collection(db, "businesses").findOne({});
+  assert.ok(business);
+  await collection(db, "businesses").updateOne(
+    { _id: business._id },
+    { $set: { managerId: manager.profile._id } },
+  );
+  const imageId = new ObjectId();
+  await collection(db, "media").insertOne({
+    _id: imageId,
+    ownerId: manager.profile._id,
+    publicId: `imgbb/business/${manager.profile._id}/business-image`,
+    version: 1,
+    url: "https://images.example.test/business.webp",
+    createdAt: new Date(),
+  });
+  const fields = {
+    name: "Mariam Catering",
+    description: "Seasonal catering",
+    phone: "01800000000",
+    address: "Dhaka",
+    imageId: String(imageId),
+  };
+  const updated = await request(manager.token, "/me/business", fields, { "If-Match": '"1"' });
+  assert.equal(updated.status, 200);
+  const businessResponse = z
+    .object({
+      data: z.object({
+        id: z.string(),
+        name: z.string(),
+        description: z.string(),
+        phone: z.string(),
+        address: z.string(),
+        image: z.string().nullable(),
+        authorized: z.boolean(),
+        version: z.number(),
+      }),
+    })
+    .parse(await updated.json());
+  assert.deepEqual(businessResponse.data, {
+    id: String(business._id),
+    name: fields.name,
+    description: fields.description,
+    phone: fields.phone,
+    address: fields.address,
+    image: "https://images.example.test/business.webp",
+    authorized: business.authorized,
+    version: 2,
+  });
+
+  const ownBusiness = await collection(db, "businesses").findOne({ _id: business._id });
+  assert.equal(ownBusiness?.imageId?.toHexString(), imageId.toHexString());
+  assert.equal(ownBusiness?.version, 2);
+  const me = await request(manager.token);
+  const meResponse = z
+    .object({
+      data: z.object({
+        business: z.object({
+          id: z.string(),
+          name: z.string(),
+          description: z.string(),
+          phone: z.string(),
+          address: z.string(),
+          image: z.string().nullable(),
+          authorized: z.boolean(),
+          version: z.number(),
+        }),
+      }),
+    })
+    .parse(await me.json());
+  assert.deepEqual(meResponse.data.business, {
+    id: String(business._id),
+    name: fields.name,
+    description: fields.description,
+    phone: fields.phone,
+    address: fields.address,
+    image: "https://images.example.test/business.webp",
+    authorized: business.authorized,
+    version: 2,
+  });
+
+  const stale = await request(manager.token, "/me/business", fields, { "If-Match": '"1"' });
+  await denied(stale, 412);
+  const foreignImage = new ObjectId();
+  await collection(db, "media").insertOne({
+    _id: foreignImage,
+    ownerId: other.profile._id,
+    publicId: `imgbb/business/${other.profile._id}/foreign-image`,
+    version: 1,
+    url: "https://images.example.test/foreign.webp",
+    createdAt: new Date(),
+  });
+  const forbiddenImage = await request(
+    manager.token,
+    "/me/business",
+    { ...fields, imageId: String(foreignImage) },
+    { "If-Match": '"2"' },
+  );
+  await denied(forbiddenImage, 422);
+  const audit = await collection(db, "auditLogs").findOne({
+    resourceType: "business",
+    resourceId: business._id,
+  });
+  assert.equal(audit?.action, "business.profile.updated");
 });

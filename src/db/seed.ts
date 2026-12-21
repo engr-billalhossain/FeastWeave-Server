@@ -105,6 +105,338 @@ function offer(
   };
 }
 
+type SampleOffer = {
+  key: string;
+  manager: "M1" | "M2";
+  category: "Banquet" | "Lunch";
+  name: string;
+  unitPriceMinor: bigint;
+  main: string;
+  side: string;
+  photo: string;
+};
+
+const sampleOffers: readonly SampleOffer[] = [
+  {
+    key: "P1",
+    manager: "M1",
+    category: "Banquet",
+    name: "Wedding feast",
+    unitPriceMinor: 50000n,
+    main: "Kacchi biryani",
+    side: "Cucumber salad",
+    photo: "1589302168068-964664d93dc0",
+  },
+  {
+    key: "P2",
+    manager: "M1",
+    category: "Lunch",
+    name: "Office lunch",
+    unitPriceMinor: 25000n,
+    main: "Chicken pulao",
+    side: "Raita",
+    photo: "1528735602780-2552fd46c7af",
+  },
+  {
+    key: "P3",
+    manager: "M2",
+    category: "Lunch",
+    name: "Garden lunch",
+    unitPriceMinor: 20000n,
+    main: "Vegetable khichuri",
+    side: "Tomato chutney",
+    photo: "1512621776951-a57141f2eefd",
+  },
+  {
+    key: "P4",
+    manager: "M1",
+    category: "Banquet",
+    name: "Royal Kacchi Wedding Set",
+    unitPriceMinor: 88000n,
+    main: "Kacchi biryani",
+    side: "Chilled borhani",
+    photo: "1631515243349-e0cb75fb8d3a",
+  },
+  {
+    key: "P5",
+    manager: "M2",
+    category: "Banquet",
+    name: "Shahi Roast & Polao",
+    unitPriceMinor: 76000n,
+    main: "Mutton roast",
+    side: "Chinigura polao",
+    photo: "1565557623262-b51c2513a641",
+  },
+  {
+    key: "P6",
+    manager: "M1",
+    category: "Banquet",
+    name: "Dhaka Dawat Buffet",
+    unitPriceMinor: 82000n,
+    main: "Beef rezala",
+    side: "Basanti polao",
+    photo: "1555939594-58d7cb561ad1",
+  },
+  {
+    key: "P7",
+    manager: "M2",
+    category: "Banquet",
+    name: "Bengali Fish Feast",
+    unitPriceMinor: 64000n,
+    main: "Rui fish kalia",
+    side: "Steamed rice",
+    photo: "1596797038530-2c107229654b",
+  },
+  {
+    key: "P8",
+    manager: "M1",
+    category: "Banquet",
+    name: "Charcoal Grilled Chicken Banquet",
+    unitPriceMinor: 69000n,
+    main: "Charcoal grilled chicken",
+    side: "Zafrani pulao",
+    photo: "1626777552726-4a6b54c97e46",
+  },
+  {
+    key: "P9",
+    manager: "M2",
+    category: "Banquet",
+    name: "Royal Tehari Reception",
+    unitPriceMinor: 59000n,
+    main: "Beef tehari",
+    side: "Fresh cucumber salad",
+    photo: "1633945274405-b6c8069047b0",
+  },
+  {
+    key: "P10",
+    manager: "M1",
+    category: "Banquet",
+    name: "Kacchi & Borhani Banquet",
+    unitPriceMinor: 85000n,
+    main: "Aromatic kacchi biryani",
+    side: "Mint borhani",
+    photo: "1504674900247-0877df9cc836",
+  },
+  {
+    key: "P11",
+    manager: "M2",
+    category: "Banquet",
+    name: "Nawabi Mutton Rezala Table",
+    unitPriceMinor: 91000n,
+    main: "Mutton rezala",
+    side: "Saffron polao",
+    photo: "1603894584373-5ac82b2ae398",
+  },
+  {
+    key: "P12",
+    manager: "M1",
+    category: "Banquet",
+    name: "Traditional Wedding Roast Menu",
+    unitPriceMinor: 73000n,
+    main: "Chicken roast",
+    side: "Fragrant pulao",
+    photo: "1512058564366-18510be2db19",
+  },
+  {
+    key: "P13",
+    manager: "M2",
+    category: "Banquet",
+    name: "Seafood Celebration Feast",
+    unitPriceMinor: 98000n,
+    main: "Prawn malai curry",
+    side: "Lemon rice",
+    photo: "1547592180-85f173990554",
+  },
+  {
+    key: "P14",
+    manager: "M1",
+    category: "Banquet",
+    name: "Garden Wedding Buffet",
+    unitPriceMinor: 67000n,
+    main: "Grilled paneer",
+    side: "Seasonal vegetables",
+    photo: "1604382354936-07c5d9983bd3",
+  },
+  {
+    key: "P15",
+    manager: "M2",
+    category: "Banquet",
+    name: "Signature Dhaka Reception",
+    unitPriceMinor: 78000n,
+    main: "Beef bhuna",
+    side: "Plain polao",
+    photo: "1559847844-5315695dadae",
+  },
+  {
+    key: "P16",
+    manager: "M1",
+    category: "Banquet",
+    name: "Family Kacchi Platter",
+    unitPriceMinor: 55000n,
+    main: "Kacchi biryani",
+    side: "Seasonal salad",
+    photo: "1476224203421-9ac39bcb3327",
+  },
+  {
+    key: "P17",
+    manager: "M2",
+    category: "Banquet",
+    name: "Premium Banquet Spread",
+    unitPriceMinor: 99000n,
+    main: "Tandoori chicken",
+    side: "Naan and green salad",
+    photo: "1565299624946-b28f40a0ae38",
+  },
+  {
+    key: "P18",
+    manager: "M1",
+    category: "Lunch",
+    name: "Corporate Executive Lunch",
+    unitPriceMinor: 42000n,
+    main: "Grilled chicken",
+    side: "Herbed rice and salad",
+    photo: "1546069901-ba9599a7e63c",
+  },
+  {
+    key: "P19",
+    manager: "M2",
+    category: "Lunch",
+    name: "Bengali Lunchbox Platter",
+    unitPriceMinor: 28500n,
+    main: "Chicken curry",
+    side: "Steamed rice and lentils",
+    photo: "1540189549336-e6e99c3679fe",
+  },
+  {
+    key: "P20",
+    manager: "M1",
+    category: "Lunch",
+    name: "Chicken Roast & Rice",
+    unitPriceMinor: 35000n,
+    main: "Bengali chicken roast",
+    side: "Pulao and salad",
+    photo: "1490645935967-10de6ba17061",
+  },
+  {
+    key: "P21",
+    manager: "M2",
+    category: "Lunch",
+    name: "Seasonal Vegetable Lunch",
+    unitPriceMinor: 22000n,
+    main: "Vegetable curry",
+    side: "Steamed rice and dal",
+    photo: "1525351484163-7529414344d8",
+  },
+  {
+    key: "P22",
+    manager: "M1",
+    category: "Lunch",
+    name: "Fish Curry Lunch",
+    unitPriceMinor: 33000n,
+    main: "Rui fish curry",
+    side: "Rice and sautéed greens",
+    photo: "1565299507177-b0ac66763828",
+  },
+  {
+    key: "P23",
+    manager: "M2",
+    category: "Lunch",
+    name: "Beef Bhuna Lunch",
+    unitPriceMinor: 38000n,
+    main: "Slow-cooked beef bhuna",
+    side: "Chinigura rice and salad",
+    photo: "1568901346375-23c9450c58cd",
+  },
+  {
+    key: "P24",
+    manager: "M1",
+    category: "Lunch",
+    name: "Pulao & Grilled Chicken Lunch",
+    unitPriceMinor: 39000n,
+    main: "Grilled chicken",
+    side: "Vegetable pulao",
+    photo: "1571091718767-18b5b1457add",
+  },
+  {
+    key: "P25",
+    manager: "M2",
+    category: "Lunch",
+    name: "Corporate Buffet Lunch",
+    unitPriceMinor: 45000n,
+    main: "Chicken biryani",
+    side: "Raita and seasonal salad",
+    photo: "1529042410759-befb1204b468",
+  },
+  {
+    key: "P26",
+    manager: "M1",
+    category: "Lunch",
+    name: "Khichuri Rainy Day Lunch",
+    unitPriceMinor: 23000n,
+    main: "Beef bhuna khichuri",
+    side: "Crispy beguni",
+    photo: "1565958011703-44f9829ba187",
+  },
+  {
+    key: "P27",
+    manager: "M2",
+    category: "Lunch",
+    name: "Paneer & Vegetable Lunch",
+    unitPriceMinor: 26000n,
+    main: "Paneer curry",
+    side: "Jeera rice and salad",
+    photo: "1563805042-7684c019e1cb",
+  },
+  {
+    key: "P28",
+    manager: "M1",
+    category: "Lunch",
+    name: "Stir-Fried Noodles Lunch",
+    unitPriceMinor: 24000n,
+    main: "Vegetable noodles",
+    side: "Crispy chicken bites",
+    photo: "1551024506-0bccd828d307",
+  },
+  {
+    key: "P29",
+    manager: "M2",
+    category: "Lunch",
+    name: "Light Lunch & Fresh Salad",
+    unitPriceMinor: 21000n,
+    main: "Roasted chicken salad",
+    side: "Warm dinner rolls",
+    photo: "1563729784474-d77dbb933a9e",
+  },
+  {
+    key: "P30",
+    manager: "M1",
+    category: "Lunch",
+    name: "Chicken Biryani Bowl",
+    unitPriceMinor: 31000n,
+    main: "Chicken biryani",
+    side: "Cucumber raita",
+    photo: "1484723091739-30a097e8f929",
+  },
+];
+
+function demoOffer(key: string, m1: Business, m2: Business, banquet: Category, lunch: Category) {
+  const sample = sampleOffers.find((item) => item.key === key);
+  if (!sample) throw new Error("Missing sample package " + key + ".");
+  return offer(
+    sample.key,
+    sample.manager === "M1" ? m1 : m2,
+    sample.category === "Banquet" ? banquet : lunch,
+    sample.name,
+    sample.unitPriceMinor,
+    sample.main,
+    sample.side,
+  );
+}
+
+function stockPhoto(photo: string) {
+  return "https://images.unsplash.com/photo-" + photo + "?auto=format&fit=crop&w=800&q=85";
+}
+
 function progress(booking: Booking, target: Stage, event: number) {
   const path: Stage[] =
     target === "Rejected" ? ["Rejected"] : ["Confirmed", "Preparation", "In Progress", "Completed"];
@@ -184,25 +516,9 @@ export async function seedDevelopment(db: Db, environment: string) {
     const m2 = business("M2", "Garden Kitchen");
     const banquet = category("Banquet", "utensils");
     const lunch = category("Lunch", "soup");
-    const p1 = offer(
-      "P1",
-      m1,
-      banquet,
-      "Wedding feast",
-      50000n,
-      "Kacchi biryani",
-      "Cucumber salad",
-    );
-    const p2 = offer("P2", m1, lunch, "Office lunch", 25000n, "Chicken pulao", "Raita");
-    const p3 = offer(
-      "P3",
-      m2,
-      lunch,
-      "Garden lunch",
-      20000n,
-      "Vegetable khichuri",
-      "Tomato chutney",
-    );
+    const p1 = demoOffer("P1", m1, m2, banquet, lunch);
+    const p2 = demoOffer("P2", m1, m2, banquet, lunch);
+    const p3 = demoOffer("P3", m1, m2, banquet, lunch);
     for (const owner of [m1, m2]) await put("businesses", owner);
     for (const group of [banquet, lunch]) await put("categories", group);
     for (const pkg of [p1, p2, p3]) {
@@ -284,6 +600,42 @@ export async function seedDevelopment(db: Db, environment: string) {
           createdAt: new Date(booking.updatedAt.getTime() + 60000),
         });
       }
+    }
+  });
+}
+
+export async function seedSampleCatalogue(db: Db, environment: string) {
+  assertSeedTarget(environment, db.databaseName);
+  return atomic(db, async (session) => {
+    async function put<K extends keyof Collections>(name: K, doc: Collections[K]) {
+      await db
+        .collection(name)
+        .updateOne({ _id: doc._id }, { $setOnInsert: doc }, { upsert: true, session });
+    }
+
+    const m1 = business("M1", "Dhaka Table");
+    const m2 = business("M2", "Garden Kitchen");
+    const banquet = category("Banquet", "utensils");
+    const lunch = category("Lunch", "soup");
+    for (const owner of [m1, m2]) await put("businesses", owner);
+    for (const group of [banquet, lunch]) await put("categories", group);
+
+    for (const sample of sampleOffers) {
+      const pkg = demoOffer(sample.key, m1, m2, banquet, lunch);
+      await put("packages", pkg);
+      await db.collection("media").updateOne(
+        { _id: pkg.imageIds[0]! },
+        {
+          $set: { url: stockPhoto(sample.photo) },
+          $setOnInsert: {
+            ownerId: pkg.managerId,
+            publicId: "demo/" + pkg._id.toHexString(),
+            version: 1,
+            createdAt: start,
+          },
+        },
+        { upsert: true, session },
+      );
     }
   });
 }

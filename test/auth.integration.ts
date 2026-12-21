@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { after, before, test, type TestContext } from "node:test";
-import type { Db } from "mongodb";
+import { ClientSession, MongoError, type Db } from "mongodb";
 import { MongoMemoryReplSet } from "mongodb-memory-server-core";
 import { z } from "zod";
 import { pino } from "pino";
+import { bootstrapAdmin } from "../src/modules/admin/admin.service.js";
 import { createApp } from "../src/app.js";
 import { parseEnv } from "../src/config/env.js";
 import { connectDatabase } from "../src/db/connection.js";
@@ -132,6 +133,30 @@ test("signup, persisted session, live role, password sign-in, expiry and logout"
   assert.equal((await request("/sign-in/email", login)).status, 403);
   await db.collection("session").updateMany({}, { $set: { expiresAt: new Date(0) } });
   assert.equal(await (await request("/get-session", undefined, second)).json(), null);
+});
+
+test("signup only sends cookies from the committed transaction after a retry", async (t) => {
+  const request = await api(t);
+  t.mock.method(
+    ClientSession.prototype,
+    "commitTransaction",
+    async function (this: ClientSession) {
+      await this.abortTransaction();
+      const error = new MongoError("Simulated write conflict");
+      error.addErrorLabel("TransientTransactionError");
+      throw error;
+    },
+    { times: 1 },
+  );
+  const response = await request("/sign-up/email", {
+    ...credentials,
+    email: "retry@example.test",
+    rememberMe: false,
+  });
+  assert.equal(response.status, 200);
+  const names = response.headers.getSetCookie().map((value) => value.split("=")[0]);
+  assert.deepEqual(names.sort(), ["feastweave.dont_remember", "feastweave.session_token"]);
+  assert.equal((await request("/token", undefined, cookies(response))).status, 200);
 });
 
 test("reject elevated fields, invalid payloads and untrusted origins before creating accounts", async (t) => {
@@ -406,4 +431,72 @@ test("production settings issue persistent secure host-only cookies", async (t) 
   assert.match(cookie, /HttpOnly/i);
   assert.match(cookie, /SameSite=Lax/i);
   assert.doesNotMatch(cookie, /Domain=/i);
+});
+
+test("verified email changes require both inboxes, and first admin enrollment expires the old session", async (t) => {
+  const email = "first-account@example.test";
+  const newEmail = "second-account@example.test";
+  const request = await api(
+    t,
+    parseEnv({
+      ...settings,
+      RESEND_API_KEY: "test-key",
+      RESEND_FROM_EMAIL: "accounts@example.test",
+    }),
+  );
+  const signup = await request("/sign-up/email", { ...credentials, email });
+  assert.equal(signup.status, 200);
+  const cookie = cookies(signup);
+  const userId = z.object({ user: z.object({ id: z.string() }) }).parse(await signup.json())
+    .user.id;
+  const original = globalThis.fetch;
+  const sent: { to: string[]; text: string }[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(input).startsWith("http://127.0.0.1:")) return original(input, init);
+      assert.equal(input, "https://api.resend.com/emails");
+      sent.push(JSON.parse(String(init?.body)));
+      return Response.json({ id: "sent" });
+    },
+  );
+  const confirm = async (recipient: string) => {
+    const message = sent.shift();
+    assert.ok(message);
+    assert.deepEqual(message.to, [recipient]);
+    const link = new URL(message.text.split("\n\n")[1]!);
+    assert.equal(link.origin + link.pathname, settings.CLIENT_ORIGIN + "/verify-email");
+    assert.equal(link.search, "");
+    const token = new URLSearchParams(link.hash.slice(1)).get("token");
+    assert.ok(token);
+    assert.equal((await request("/confirm-email", { token }, cookie)).status, 200);
+  };
+  await assert.rejects(bootstrapAdmin(db, userId));
+  assert.equal((await request("/change-email", { newEmail }, cookie)).status, 403);
+  assert.equal(
+    (await request("/send-verification-email", { email: newEmail }, cookie)).status,
+    403,
+  );
+  assert.equal((await request("/send-verification-email", { email }, cookie)).status, 200);
+  await confirm(email);
+  assert.equal((await request("/change-email", { newEmail }, cookie)).status, 200);
+  await confirm(email);
+  const current = async () =>
+    sessionResponse.parse(await (await request("/get-session", undefined, cookie)).json()).user
+      .email;
+  assert.equal(await current(), email);
+  await confirm(newEmail);
+  assert.equal(await current(), newEmail);
+  const results = await Promise.allSettled([
+    bootstrapAdmin(db, userId),
+    bootstrapAdmin(db, userId),
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal((await collection(db, "profiles").findOne({ userId }))?.role, "Admin");
+  assert.equal((await request("/token", undefined, cookie)).status, 401);
+  assert.equal(
+    await collection(db, "auditLogs").countDocuments({ action: "First administrator enrolled" }),
+    1,
+  );
 });

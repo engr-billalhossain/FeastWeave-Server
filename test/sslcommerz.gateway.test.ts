@@ -74,6 +74,8 @@ test("hosted checkout uses the reserved amount and fixed callbacks, and rejects 
     attempt: attempt(),
     bookingReference: "FW-1001",
     customerName: "Ava Guest",
+    contact: "+880 1712 345678",
+    venue: "Park Hall, Sylhet",
     customerEmail: "ava@example.test",
   });
   assert.equal(
@@ -81,6 +83,9 @@ test("hosted checkout uses the reserved amount and fixed callbacks, and rejects 
     "https://sandbox.sslcommerz.com/gwprocess/v4/bankgw/indexhtmlOTP.php?SESSIONKEY=opaque",
   );
   assert.equal(savedForm[0]?.get("total_amount"), "125.00");
+  assert.equal(savedForm[0]?.get("cus_phone"), "+8801712345678");
+  assert.equal(savedForm[0]?.get("cus_city"), "Sylhet");
+  assert.equal(savedForm[0]?.get("cus_add1"), "Park Hall, Sylhet");
   assert.equal(savedForm[0]?.get("currency"), "BDT");
   assert.equal(savedForm[0]?.get("tran_id"), attempt().merchantTransactionId);
   assert.equal(
@@ -102,6 +107,8 @@ test("hosted checkout uses the reserved amount and fixed callbacks, and rejects 
       attempt: attempt(),
       bookingReference: "FW-1001",
       customerName: "Ava Guest",
+      contact: "+880 1712 345678",
+      venue: "Park Hall, Sylhet",
       customerEmail: "ava@example.test",
     }),
     /untrusted checkout URL/,
@@ -190,4 +197,76 @@ test("transaction query reports failures only when the exact merchant transactio
       ],
     });
   assert.deepEqual(await queryTransaction(env, attempt()), { status: "Unknown" });
+});
+
+test("ambiguous provider records and currency conflicts never authorize retries or settlement", async () => {
+  const row = {
+    tran_id: attempt().merchantTransactionId,
+    amount: "125.00",
+    currency: "BDT",
+    risk_level: "0",
+  };
+  globalThis.fetch = async () =>
+    response({ APIConnect: "DONE", element: [{ ...row, status: "UNATTEMPTED" }] });
+  assert.deepEqual(await queryTransaction(env, attempt()), { status: "Unknown" });
+  globalThis.fetch = async () =>
+    response({
+      ...row,
+      status: "VALID",
+      currency_type: "USD",
+      val_id: "validation-1",
+      bank_tran_id: "bank-reference",
+    });
+  assert.deepEqual(await validateSuccess(env, attempt(), "validation-1"), { status: "Unknown" });
+});
+test("a high-risk transaction query cannot be cleared by a second validation", async () => {
+  const row = {
+    status: "VALID",
+    tran_id: attempt().merchantTransactionId,
+    val_id: "validation-1",
+    amount: "125.00",
+    currency: "BDT",
+    bank_tran_id: "bank-reference",
+  };
+  globalThis.fetch = async (input) =>
+    new URL(String(input)).searchParams.has("tran_id")
+      ? response({ APIConnect: "DONE", element: [{ ...row, risk_level: "1" }] })
+      : response({ ...row, risk_level: "0" });
+  assert.deepEqual(await queryTransaction(env, attempt()), { status: "Unknown" });
+});
+
+test("unusable transaction references and payment methods leave settlement unresolved", async () => {
+  for (const fields of [
+    { bank_tran_id: "   " },
+    { bank_tran_id: "x".repeat(161) },
+    { card_type: " " },
+    { card_brand: "x".repeat(161) },
+  ]) {
+    globalThis.fetch = async () =>
+      response({
+        status: "VALIDATED",
+        val_id: "validation-1",
+        tran_id: attempt().merchantTransactionId,
+        amount: "125.00",
+        currency: "BDT",
+        risk_level: "0",
+        bank_tran_id: "bank-reference",
+        ...fields,
+      });
+    assert.deepEqual(await validateSuccess(env, attempt(), "validation-1"), { status: "Unknown" });
+  }
+});
+
+test("merchant environment must match before making a validation request", async () => {
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    throw new Error("Unexpected network request");
+  };
+  await assert.rejects(queryTransaction(env, attempt({ environment: "live" })), /environment/);
+  await assert.rejects(
+    validateSuccess(env, attempt({ environment: "live" }), "validation-1"),
+    /environment/,
+  );
+  assert.equal(calls, 0);
 });

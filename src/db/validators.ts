@@ -96,10 +96,11 @@ export const validators: Record<keyof Collections, Document> = {
         role: { enum: ["Customer", "Manager", "Admin"] },
         active: bool,
         authorizationVersion: positive,
+        lastBookingId: id,
         phone: { bsonType: "string", maxLength: 32 },
         address: { bsonType: "string", maxLength: 500 },
       },
-      ["phone", "address"],
+      ["phone", "address", "lastBookingId"],
     ),
   },
   businesses: {
@@ -262,7 +263,7 @@ export const validators: Record<keyof Collections, Document> = {
       open: bool,
       everSettled: bool,
       providerReference: optionalText,
-      checkoutUrl: optionalText,
+      checkoutUrl: { ...text(4096), bsonType: ["null", "string"] },
       method: optionalText,
       reason: optionalText,
       nextCheckAt: optionalDate,
@@ -291,18 +292,30 @@ export const validators: Record<keyof Collections, Document> = {
       { ...settled, status: "Refunded", refundedAt: presentDate },
     ],
   },
-  reviews: {
-    $jsonSchema: object<Collections["reviews"]>({
+  savedPackages: {
+    $jsonSchema: object<Collections["savedPackages"]>({
       _id: id,
-      bookingId: id,
       customerId: id,
       packageId: id,
-      rating: { ...positive, maximum: 5 },
-      feedback: text(2000),
-      publishConsent: bool,
-      published: bool,
       createdAt: date,
     }),
+  },
+  reviews: {
+    $jsonSchema: object<Collections["reviews"]>(
+      {
+        _id: id,
+        bookingId: id,
+        customerId: id,
+        packageId: id,
+        rating: { ...positive, maximum: 5 },
+        feedback: text(2000),
+        publishConsent: bool,
+        published: bool,
+        version: positive,
+        createdAt: date,
+      },
+      ["version"],
+    ),
     $or: [{ published: false }, { publishConsent: true }],
   },
   notifications: {
@@ -326,7 +339,7 @@ export const validators: Record<keyof Collections, Document> = {
       resourceId: id,
       requestId: text(),
       outcome: { enum: ["success", "conflict", "denied"] },
-      reason: optionalText,
+      reason: { ...text(2000), bsonType: ["null", "string"] },
       createdAt: date,
     }),
   },
@@ -345,7 +358,7 @@ export const validators: Record<keyof Collections, Document> = {
       status: { enum: ["Open", "Investigating", "Resolved", "Dismissed"] },
       reason: text(1000),
       notes: { bsonType: "string", maxLength: 2000 },
-      resolution: optionalText,
+      resolution: { ...text(1000), bsonType: ["null", "string"] },
       history: {
         bsonType: "array",
         minItems: 1,

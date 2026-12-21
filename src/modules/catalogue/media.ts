@@ -17,7 +17,7 @@ export function publicImageUrl(value?: string) {
 // Call only after checking ownership. Older catalogue records predate upload purposes.
 export function attachmentUrl(
   media: Pick<Media, "publicId" | "url"> | null,
-  target: "avatar" | "package" | "category",
+  target: "avatar" | "package" | "category" | "business",
 ) {
   if (!media) return null;
   if (media.publicId.startsWith("imgbb/")) {

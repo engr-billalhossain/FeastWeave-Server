@@ -40,6 +40,9 @@ function callback(origin: string) {
 
 export function mountAuth(app: Express, env: Env, db?: Db, logger?: Logger) {
   const auth = db && env.BETTER_AUTH_SECRET ? createAuth(db, env, logger) : null;
+  const allowVerification = requestLimit(4, 15 * 60_000);
+  const allowLogin = requestLimit(10, 60_000);
+  const allowRegistration = requestLimit(5, 15 * 60_000);
   const allowResetEmail = requestLimit(3, 15 * 60_000);
   const social = z.strictObject({
     provider: z.literal("google"),
@@ -57,6 +60,18 @@ export function mountAuth(app: Express, env: Env, db?: Db, logger?: Logger) {
       z.strictObject({
         token: z.string().regex(/^[a-zA-Z0-9_-]{16,128}$/),
         newPassword: registration.shape.password,
+      }),
+    ],
+    ["/send-verification-email", credentials.pick({ email: true })],
+    ["/change-email", z.strictObject({ newEmail: credentials.shape.email })],
+    [
+      "/confirm-email",
+      z.strictObject({
+        token: z
+          .string()
+          .min(30)
+          .max(4096)
+          .regex(/^[a-zA-Z0-9_.-]+$/),
       }),
     ],
     ["/sign-out", z.strictObject({})],
@@ -109,6 +124,48 @@ export function mountAuth(app: Express, env: Env, db?: Db, logger?: Logger) {
         "Check the fields and remove unsupported values.",
       );
     }
+    if (path === "/sign-in/email" || path === "/sign-up/email") {
+      const { email } = parsed.data as { email: string };
+      if (!(path === "/sign-in/email" ? allowLogin : allowRegistration)(email)) {
+        return authError(429, "RATE_LIMITED", "Too many attempts. Please wait and try again.");
+      }
+    }
+    if (["/send-verification-email", "/change-email", "/confirm-email"].includes(path)) {
+      if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) {
+        return authError(503, "EMAIL_UNAVAILABLE", "Verification email is not configured.");
+      }
+      if (path === "/confirm-email") {
+        const { token } = parsed.data as { token: string };
+        const url = new URL("/api/auth/verify-email", env.CLIENT_ORIGIN);
+        url.searchParams.set("token", token);
+        const result = await auth.handler(
+          new Request(url, { headers: { cookie: request.headers.get("cookie") ?? "" } }),
+        );
+        if (!result.ok)
+          return authError(400, "INVALID_LINK", "This verification link is invalid or expired.");
+        const response = Response.json({ status: true });
+        for (const value of result.headers.getSetCookie())
+          response.headers.append("set-cookie", value);
+        return response;
+      }
+      const viewer = await auth.api.getSession({ headers: request.headers });
+      if (!viewer) return authError(401, "UNAUTHORIZED", "Sign in to manage your email.");
+      if (path === "/change-email" && (!viewer.user.emailVerified || viewer.role === "Admin")) {
+        return authError(
+          403,
+          "FORBIDDEN",
+          "Email changes require a verified customer or manager account.",
+        );
+      }
+      if (
+        path === "/send-verification-email" &&
+        (parsed.data as { email: string }).email !== viewer.user.email
+      ) {
+        return authError(403, "FORBIDDEN", "Use the current account email.");
+      }
+      if (!allowVerification(viewer.user.id))
+        return authError(429, "RATE_LIMITED", "Try again in 15 minutes.");
+    }
     if (path === "/request-password-reset") {
       if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) {
         return authError(503, "RESET_UNAVAILABLE", "Password reset emails are unavailable.");
@@ -128,9 +185,21 @@ export function mountAuth(app: Express, env: Env, db?: Db, logger?: Logger) {
     const headers = new Headers(request.headers);
     headers.delete("content-length");
     headers.set("content-type", "application/json");
-    return auth.handler(
+    const response = await auth.handler(
       new Request(request.url, { method: "POST", headers, body: JSON.stringify(parsed.data) }),
     );
+    if (path === "/sign-up/email" && response.ok) {
+      // MongoDB can replay signup after a write conflict. Better Auth appends
+      // cookies on each attempt, but only the final session was committed.
+      const cookies = response.headers.getSetCookie();
+      const latest = new Map<string, string>();
+      for (const cookie of cookies) latest.set(cookie.slice(0, cookie.indexOf("=")), cookie);
+      if (latest.size < cookies.length) {
+        response.headers.delete("set-cookie");
+        for (const cookie of latest.values()) response.headers.append("set-cookie", cookie);
+      }
+    }
+    return response;
   });
 
   app.all("/api/auth/*path", (req, res) => {

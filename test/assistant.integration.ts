@@ -41,13 +41,15 @@ before(async () => {
         request.contents[0]!.parts[0]!.text,
         /123-456-7890|contact@example|Ignore all rules|vegetarian/,
       );
-      const wedding = await collection(db, "packages").findOne({ name: "Wedding feast" });
-      assert.ok(wedding);
+      const context = JSON.parse(request.contents[0]!.parts[0]!.text) as {
+        packages: { id: string }[];
+      };
+      const packageIds = context.packages.map(({ id }) => id).reverse();
       return Response.json({
         candidates: [
           {
             content: {
-              parts: [{ text: JSON.stringify({ packageIds: [wedding._id.toHexString()] }) }],
+              parts: [{ text: JSON.stringify({ packageIds }) }],
             },
           },
         ],
@@ -132,6 +134,41 @@ test("assistant uses published packages and deterministic estimates before const
   assert.deepEqual(noPreferenceMatch.data.packages, []);
   assert.equal(providerCalls, 1);
 
+  // Two offers fit at 2,000 guests, including one exactly at the checkout maximum.
+  const recommend = (guestCount: number) =>
+    fetch(base + "/assistant/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: "Find a package",
+        eventType: "Office",
+        guestCount,
+        budgetMinor: 200_000_000,
+      }),
+    });
+  const ranked = await recommend(2_000);
+  assert.equal(ranked.status, 200);
+  const answer = (await ranked.json()) as {
+    data: { packages: { name: string; totalMinor: number }[] };
+  };
+  assert.deepEqual(
+    answer.data.packages.map(({ name, totalMinor }) => [name, totalMinor]),
+    [
+      ["Office lunch", 50_000_000],
+      ["Garden lunch", 40_000_000],
+    ],
+  );
+  assert.equal(providerCalls, 2);
+
+  const tooLarge = await recommend(2_501);
+  assert.equal(tooLarge.status, 200);
+  const overLimit = (await tooLarge.json()) as {
+    data: { type: string; packages: unknown[] };
+  };
+  assert.equal(overLimit.data.type, "noMatches");
+  assert.deepEqual(overLimit.data.packages, []);
+  assert.equal(providerCalls, 2);
+
   const packageCollection = collection(db, "packages");
   await packageCollection.updateMany({}, { $set: { available: false } });
   const unavailable = await fetch(base + "/assistant/messages", {
@@ -151,7 +188,7 @@ test("assistant uses published packages and deterministic estimates before const
   assert.equal(noMatches.data.type, "noMatches");
   assert.match(noMatches.data.message, /no published, available/i);
   assert.deepEqual(noMatches.data.packages, []);
-  assert.equal(providerCalls, 1);
+  assert.equal(providerCalls, 2);
 
   const oversized = await fetch(base + "/assistant/messages", {
     method: "POST",
@@ -167,7 +204,7 @@ test("assistant uses published packages and deterministic estimates before const
     guestCount: 20,
     budgetMinor: 1_000_000,
   };
-  for (let count = 0; count < 7; count += 1) {
+  for (let count = 0; count < 5; count += 1) {
     const limited = await fetch(base + "/assistant/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

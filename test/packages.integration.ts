@@ -249,6 +249,7 @@ test("only authorized, validated photos reach ImgBB and attachments check owners
   }
   await error(await upload({ ...customer, token: "" }, "avatar"), 401);
   await error(await upload(customer, "package"), 403);
+  await error(await upload(customer, "business"), 403);
   await error(await upload(owner, "category"), 403);
   await error(await upload(owner, "unknown"), 400);
   await error(
@@ -288,6 +289,7 @@ test("only authorized, validated photos reach ImgBB and attachments check owners
   const item = await save(owner, "item");
   const category = await save(admin, "category");
   const managerAvatar = await save(owner, "avatar");
+  const businessImage = await save(owner, "business");
   const headers = (actor: Account) => ({
     authorization: "Bearer " + actor.token,
     "content-type": "application/json",
@@ -305,6 +307,21 @@ test("only authorized, validated photos reach ImgBB and attachments check owners
   });
   assert.partialDeepStrictEqual(await (await update(customer, null, 2)).json(), {
     data: { user: { image: null } },
+  });
+  const businessUpdate = await fetch(base + "/api/v1/me/business", {
+    method: "PATCH",
+    headers: { ...headers(owner), "if-match": '"1"' },
+    body: JSON.stringify({
+      name: "Test Table",
+      description: "Test catering business",
+      phone: "01800000000",
+      address: "Dhaka",
+      imageId: businessImage.id,
+    }),
+  });
+  assert.equal(businessUpdate.status, 200);
+  assert.partialDeepStrictEqual(await businessUpdate.json(), {
+    data: { image: businessImage.url, version: 2 },
   });
   const categoryResult = await fetch(base + "/api/v1/admin/categories", {
     method: "POST",

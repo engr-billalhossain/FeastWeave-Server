@@ -9,7 +9,11 @@ const publicIndex = { visibility: "Public", moderation: "Allowed", archivedAt: n
 export const published = { ...publicIndex, available: true } as const;
 
 const indexes: Record<keyof Collections, IndexDescription[]> = {
-  profiles: [{ key: { userId: 1 }, unique: true }, { key: { role: 1, active: 1 } }],
+  profiles: [
+    { key: { userId: 1 }, unique: true },
+    { key: { role: 1, active: 1 } },
+    { key: { role: 1, createdAt: -1, _id: -1 } },
+  ],
   businesses: [{ key: { managerId: 1 }, unique: true }, { key: { authorized: 1, name: 1 } }],
   categories: [
     { key: { normalizedName: 1 }, unique: true },
@@ -65,9 +69,16 @@ const indexes: Record<keyof Collections, IndexDescription[]> = {
     { key: { customerId: 1, createdAt: -1, _id: -1 } },
     { key: { managerId: 1, createdAt: -1, _id: -1 } },
     { key: { managerId: 1, verifiedAt: -1 }, partialFilterExpression: { everSettled: true } },
+    { key: { environment: 1, nextCheckAt: 1, _id: 1 }, partialFilterExpression: { open: true } },
+    { key: { createdAt: -1, _id: -1 } },
     { key: { phase: 1, nextCheckAt: 1 }, partialFilterExpression: { open: true } },
   ],
+  savedPackages: [
+    { key: { customerId: 1, packageId: 1 }, unique: true },
+    { key: { customerId: 1, createdAt: -1, _id: -1 } },
+  ],
   reviews: [
+    { key: { publishConsent: 1, createdAt: -1, _id: -1 } },
     { key: { bookingId: 1 }, unique: true },
     { key: { published: 1, createdAt: -1, _id: -1 } },
     { key: { packageId: 1, published: 1, createdAt: -1 } },

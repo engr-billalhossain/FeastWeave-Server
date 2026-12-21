@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   addReview,
   BookingError,
+  localEventDay,
   createBooking as insertBooking,
   transitionBooking as changeBooking,
 } from "../../db/bookings.js";
@@ -126,6 +127,9 @@ const conflictCodes = new Set([
 function domainError(error: unknown): never {
   if (error instanceof ApiError || error instanceof z.ZodError) throw error;
   if (error instanceof BookingError) {
+    if (error.code === "BOOKING_NOT_FOUND")
+      throw new ApiError(404, error.code, "Booking not found.");
+    if (error.code === "STALE_VERSION") throw new ApiError(412, error.code, error.message);
     const status = conflictCodes.has(error.code) ? 409 : 422;
     throw new ApiError(status, error.code, error.message, error.fields);
   }
@@ -191,7 +195,13 @@ export function scope(profile: Profile): Document {
 export async function find(db: Db, profile: Profile, bookingId: ObjectId) {
   const booking = await collection(db, "bookings").findOne({ ...scope(profile), _id: bookingId });
   if (!booking) throw new ApiError(404, "NOT_FOUND", "Booking not found.");
-  return bookingView(booking);
+  const view = bookingView(booking);
+  if (profile.role !== "Customer") return view;
+  const review = await collection(db, "reviews").findOne(
+    { bookingId: booking._id, customerId: profile._id },
+    { projection: { _id: 1 } },
+  );
+  return { ...view, reviewSubmitted: Boolean(review) };
 }
 
 function escaped(value: string) {
@@ -203,36 +213,65 @@ export async function list(db: Db, profile: Profile, filters: BookingFilters) {
   if (filters.eventDate) query.eventDate = filters.eventDate;
   if (filters.bookingStatus) query.bookingStatus = filters.bookingStatus;
   if (filters.paymentStatus) query.paymentStatus = filters.paymentStatus;
+  if (filters.view && profile.role !== "Manager")
+    throw new ApiError(403, "FORBIDDEN", "This view is for catering managers.");
   if (filters.awaitingPayment) {
+    const outstanding = ["Pending", "Failed"];
+    if (
+      filters.view === "requests" ||
+      (filters.bookingStatus && filters.bookingStatus !== "Completed") ||
+      (filters.paymentStatus && !outstanding.includes(filters.paymentStatus))
+    )
+      throw new ApiError(422, "INVALID_FILTERS", "Choose completed bookings with unpaid balances.");
     query.bookingStatus = "Completed";
-    query.paymentStatus = { $in: ["Pending", "Failed"] };
+    query.paymentStatus = filters.paymentStatus ?? { $in: outstanding };
+  } else if (filters.view === "requests") {
+    const requests = ["Pending", "Confirmed", "Rejected", "Cancelled"];
+    if (filters.bookingStatus && !requests.includes(filters.bookingStatus))
+      throw new ApiError(422, "INVALID_FILTERS", "Choose a request status.");
+    query.bookingStatus = filters.bookingStatus ?? { $in: requests };
+  } else if (filters.view === "events") {
+    const events = ["Confirmed", "Preparation", "In Progress", "Completed"];
+    if (filters.bookingStatus && !events.includes(filters.bookingStatus))
+      throw new ApiError(422, "INVALID_FILTERS", "Choose an event status.");
+    query.bookingStatus = filters.bookingStatus ?? { $in: events };
   }
-  if (profile.role === "Manager" && filters.view === "requests") query.bookingStatus = "Pending";
-  if (profile.role === "Manager" && filters.view === "events") {
-    if (!filters.awaitingPayment) {
-      query.bookingStatus = filters.bookingStatus
-        ? filters.bookingStatus
-        : { $in: ["Confirmed", "Preparation", "In Progress", "Completed"] };
-    }
-  }
+  if (filters.view === "calendar") {
+    if (
+      !filters.from ||
+      !filters.to ||
+      filters.from > filters.to ||
+      Date.parse(filters.to) - Date.parse(filters.from) > 31 * 86400000 ||
+      filters.eventDate ||
+      filters.bookingStatus ||
+      filters.paymentStatus ||
+      filters.awaitingPayment
+    )
+      throw new ApiError(422, "INVALID_FILTERS", "Choose one calendar month.");
+    query.eventDate = {
+      $gte: filters.from < localEventDay() ? localEventDay() : filters.from,
+      $lte: filters.to,
+    };
+    query.bookingStatus = "Confirmed";
+  } else if (filters.from || filters.to)
+    throw new ApiError(422, "INVALID_FILTERS", "Date ranges require the calendar view.");
   if (filters.search) {
-    if (profile.role === "Customer") {
-      const pattern = escaped(filters.search);
-      query.$or = [
-        { reference: { $regex: pattern, $options: "i" } },
-        { "snapshot.name": { $regex: pattern, $options: "i" } },
-        { eventType: { $regex: pattern, $options: "i" } },
-      ];
-    } else {
-      query.normalizedCustomerName = { $regex: escaped(normalizeName(filters.search)) };
-    }
+    const pattern = escaped(filters.search);
+    query.$or = [
+      { reference: { $regex: pattern, $options: "i" } },
+      { "snapshot.name": { $regex: pattern, $options: "i" } },
+      { eventType: { $regex: pattern, $options: "i" } },
+      ...(profile.role !== "Customer"
+        ? [{ normalizedCustomerName: { $regex: escaped(normalizeName(filters.search)) } }]
+        : []),
+    ];
   }
 
   const bookings = collection(db, "bookings");
   const [data, total] = await Promise.all([
     bookings
       .find(query)
-      .sort({ createdAt: -1, _id: -1 })
+      .sort(filters.view === "calendar" ? { eventDate: 1, _id: 1 } : { createdAt: -1, _id: -1 })
       .skip((filters.page - 1) * filters.pageSize)
       .limit(filters.pageSize)
       .toArray(),

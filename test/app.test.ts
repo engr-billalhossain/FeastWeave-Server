@@ -29,7 +29,7 @@ test("configuration uses local defaults and rejects invalid settings", () => {
     NODE_ENV: "development",
     PORT: 5000,
     CLIENT_ORIGIN: "http://localhost:3000",
-    GEMINI_MODEL: "gemini-2.5-flash",
+    GEMINI_MODEL: "gemini-3.5-flash-lite",
     SSLCOMMERZ_ENVIRONMENT: "sandbox",
   });
   assert.equal(parseEnv({ PORT: "8080" }).PORT, 8080);
@@ -40,6 +40,26 @@ test("configuration uses local defaults and rejects invalid settings", () => {
     assert.throws(() => parseEnv({ CLIENT_ORIGIN }), /CLIENT_ORIGIN/);
   }
   assert.throws(() => parseEnv({ NODE_ENV: "demo" }), /NODE_ENV/);
+});
+
+test("hosted checkout requires a credential pair and allows localhost only for local sandbox", () => {
+  const credentials = { SSLCOMMERZ_STORE_ID: "store", SSLCOMMERZ_STORE_PASSWORD: "test" };
+  const API_PUBLIC_ORIGIN = "https://payments.example.test";
+  assert.throws(() => parseEnv(credentials), /API_PUBLIC_ORIGIN/);
+  assert.throws(
+    () => parseEnv({ ...credentials, API_PUBLIC_ORIGIN: "http://payments.example.test" }),
+    /API_PUBLIC_ORIGIN/,
+  );
+  const loopback = "http://localhost:5000";
+  assert.equal(
+    parseEnv({ ...credentials, API_PUBLIC_ORIGIN: loopback }).API_PUBLIC_ORIGIN,
+    loopback,
+  );
+  assert.throws(() => parseEnv({ SSLCOMMERZ_STORE_ID: "store", API_PUBLIC_ORIGIN }), /together/);
+  assert.equal(
+    parseEnv({ ...credentials, API_PUBLIC_ORIGIN }).API_PUBLIC_ORIGIN,
+    API_PUBLIC_ORIGIN,
+  );
 });
 
 test("health routes return uncached responses with unique, logged request IDs", async (t) => {
@@ -146,6 +166,11 @@ test("production authentication requires secure origins, strong secrets and pair
     { CLIENT_ORIGIN: "http://feast.example" },
     { BETTER_AUTH_URL: "https://api.example/auth" },
     { BETTER_AUTH_URL: "http://api.example" },
+    {
+      SSLCOMMERZ_STORE_ID: "store",
+      SSLCOMMERZ_STORE_PASSWORD: "test",
+      API_PUBLIC_ORIGIN: "https://localhost:5000",
+    },
     { BETTER_AUTH_SECRET: "short" },
     { BETTER_AUTH_SECRET: undefined },
     { GEMINI_API_KEY: undefined },

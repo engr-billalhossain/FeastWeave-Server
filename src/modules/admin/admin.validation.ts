@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { payments, stages } from "../../db/models.js";
-import { objectId } from "../catalogue/validation.js";
+import { catalogueName, objectId } from "../catalogue/validation.js";
 
 const page = z
   .string()
@@ -29,6 +29,7 @@ export const bookingFilters = z.strictObject({
   eventDate: z.iso.date().optional(),
   bookingStatus: z.enum(stages).optional(),
   paymentStatus: z.enum(payments).optional(),
+  awaitingPayment: flag.optional(),
   page: page.default(1),
   pageSize: pageSize.default(12),
 });
@@ -46,7 +47,7 @@ export const promotion = z
     reason,
     business: z
       .strictObject({
-        name: z.string().trim().min(1).max(160),
+        name: z.string().trim().min(2).max(160),
         description: z.string().trim().min(1).max(3000),
         phone: z.string().trim().min(1).max(32),
         address: z.string().trim().min(1).max(500),
@@ -70,6 +71,25 @@ export const moderation = z
   .strictObject({
     visibility: z.enum(["Public", "Hidden"]).optional(),
     moderation: z.enum(["Allowed", "Blocked"]).optional(),
+    featured: z.boolean().optional(),
+    correction: z
+      .strictObject({
+        name: catalogueName,
+        description: z.string().trim().min(1).max(3000),
+        additionalInfo: z.string().trim().max(2000),
+        menu: z
+          .array(
+            z.strictObject({
+              itemId: objectId,
+              name: z.string().trim().min(1).max(160),
+              description: z.string().trim().min(1).max(500),
+              foodCategory: z.string().trim().min(1).max(80),
+            }),
+          )
+          .min(1)
+          .max(100),
+      })
+      .optional(),
     archived: z.literal(true).optional(),
     reason,
   })
@@ -77,6 +97,8 @@ export const moderation = z
     (value) =>
       value.visibility !== undefined ||
       value.moderation !== undefined ||
+      value.featured !== undefined ||
+      value.correction !== undefined ||
       value.archived !== undefined,
   );
 

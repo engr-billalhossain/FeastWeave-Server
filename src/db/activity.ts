@@ -40,17 +40,33 @@ export async function recordActivity(
     { session },
   );
   if (conflict) return;
-  await collection(db, "notifications").insertOne(
+  const notice = {
+    eventKey: [booking._id, booking.version, action].join(":"),
+    type: attemptId ? ("payment" as const) : ("booking" as const),
+    bookingId: booking._id,
+    createdAt,
+    readAt: null,
+  };
+  const messages = [
     {
+      ...notice,
       _id: new ObjectId(),
       recipientId: booking.customerId,
-      eventKey: [booking._id, booking.version, action].join(":"),
-      type: attemptId ? "payment" : "booking",
-      bookingId: booking._id,
       summary: booking.reference + " · " + action,
-      createdAt,
-      readAt: null,
     },
-    { session },
-  );
+  ];
+  const managerMessage = new Map([
+    ["Booking received", "New booking request"],
+    ["Booking Cancelled", "Customer cancelled"],
+    ["Payment Paid", "Verified payment received"],
+    ["Payment Refunded", "Verified refund"],
+  ]).get(action);
+  if (managerMessage)
+    messages.push({
+      ...notice,
+      _id: new ObjectId(),
+      recipientId: booking.managerId,
+      summary: booking.reference + " · " + managerMessage,
+    });
+  await collection(db, "notifications").insertMany(messages, { session });
 }

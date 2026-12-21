@@ -24,6 +24,7 @@ function toApiError(error: unknown): ApiError {
       case "entity.parse.failed":
       case "request.size.invalid":
         return new ApiError(400, "INVALID_BODY", "Invalid request body.");
+      case "parameters.too.many":
       case "entity.too.large":
         return new ApiError(413, "PAYLOAD_TOO_LARGE", "Request body is too large.");
       case "charset.unsupported":

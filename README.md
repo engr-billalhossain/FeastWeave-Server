@@ -30,7 +30,7 @@ To override the local defaults, set the variables below in `.env` at the server 
 | `NODE_ENV`                  | `development`           | `development`, `test`, `production`                                        |
 | `PORT`                      | `5000`                  | Integer from 1 to 65535                                                    |
 | `CLIENT_ORIGIN`             | `http://localhost:3000` | Exact HTTP or HTTPS origin of the client, without a path or trailing slash |
-| `API_PUBLIC_ORIGIN`         | unset                   | Public API origin used for gateway callbacks; HTTPS in production          |
+| `API_PUBLIC_ORIGIN`         | unset                   | HTTPS API origin for IPN. Local sandbox browser returns can use localhost. |
 | `SSLCOMMERZ_ENVIRONMENT`    | `sandbox`               | `sandbox` or `live` (live mode is production-only)                         |
 | `SSLCOMMERZ_STORE_ID`       | unset                   | Server-side SSLCOMMERZ store ID                                            |
 | `SSLCOMMERZ_STORE_PASSWORD` | unset                   | Server-side SSLCOMMERZ store password                                      |
@@ -84,7 +84,7 @@ RESEND_FROM_EMAIL=accounts@yourdomain.com
 - `POST /api/auth/request-password-reset` takes only `email`. A missing configuration returns 503. Known and unknown addresses get the same response. Each instance allows three requests per normalized address every 15 minutes. The API logs delivery failures without email addresses or reset tokens.
 - The link points to `/reset-password#token=…` on the configured client. `POST /api/auth/reset-password` accepts `token` and `newPassword` of 8–128 characters. Better Auth enforces single use and a 30-minute lifetime and revokes existing sessions. Resend sends a change notice.
 
-**ImgBB.** Generate the key at [ImgBB](https://api.imgbb.com/). With an active account, send one multipart `file` and `purpose` to `POST /api/v1/media` with a bearer token. Customers and managers can upload an `avatar`. Managers can upload `package` and `item` photos. Admins can upload `category` photos. The API allows 24 requests per profile per minute per instance.
+**ImgBB.** Generate the key at [ImgBB](https://api.imgbb.com/). With an active account, send one multipart `file` and `purpose` to `POST /api/v1/media` with a bearer token. Customers and managers can upload an `avatar`. Managers can upload `package`, `item` and `business` photos. Admins can upload `category` photos. The API allows 24 requests per profile per minute per instance.
 
 - Send a still JPEG, PNG or WebP up to 10 MiB and 40 million pixels. Sharp auto-rotates, strips metadata and re-encodes as WebP within 640 pixels per side for avatars or 2048 for other photos. Allow room for multipart headers in any upstream request size limit.
 - A 201 response contains `data.id`, `data.url`, `data.width` and `data.height`. Supply the media ID when saving. The API checks ownership and purpose again. ImgBB URLs are public. Removing a reference leaves the remote file available to existing links.
@@ -100,6 +100,8 @@ The [access middleware](src/middleware/access.ts) checks the live Better Auth se
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/v1/me`                            | Active account. Returns display identity, profile ID, role, active status, version, phone, address and assigned manager business summary. |
 | `PATCH /api/v1/me`                          | Customer or Manager. Send `If-Match`, name, phone, address and optional avatar `imageId`. Use null to clear the photo.                    |
+| `PATCH /api/v1/me/business`                 | Manager only. Send the business `If-Match`, name, description, phone, address and optional owned business `imageId`.                      |
+| `GET /api/v1/notifications`                 | Authenticated account only. Lists recipient-scoped notifications with pagination and optional unread filtering.                           |
 | `GET /api/v1/bookings`                      | Customer's bookings only; supports scoped search and status filters.                                                                      |
 | `GET /api/v1/bookings/:id`                  | Customer's own booking, assigned Manager's booking or Admin read. Foreign records return 404.                                             |
 | `POST /api/v1/bookings/:id/cancel`          | Owning Customer only, Pending state and current `If-Match` version.                                                                       |
@@ -157,6 +159,8 @@ npm run db:seed
 npm run dev
 ```
 
+`npm run db:seed` adds 30 sample catering packages with distinct Unsplash food photos, split evenly between the Banquet and Lunch categories. The command only accepts a development or test database; it never seeds production.
+
 - **Setup** creates collections, updates strict validators with `collMod` and creates missing indexes. It leaves Better Auth collections alone. Resolve conflicting indexes or invalid existing data before rollout. The API verifies schema and index definitions at startup without modifying them. For compiled deployments, run `node dist/db/cli.js setup` with setup privileges before `npm start`.
 - **Development seed** includes setup and uses insert-only upserts with fixed IDs in one transaction. It requires development or test mode and a database ending in `_dev`, `_development` or `_test`. The seven reference bookings use two managers, two customers, an admin, three packages and four sandbox attempts. Synthetic profile IDs and placeholder media exercise relationships without creating sign-in credentials or contacting a gateway.
 - **Readiness** at [GET /api/v1/ready](http://localhost:5000/api/v1/ready) pings MongoDB. It returns HTTP 503 with code `NOT_READY` when the database is unconfigured or unreachable. The two health routes remain independent.
@@ -201,3 +205,21 @@ The JSON parser limits bodies to 100 KiB. Middleware in `src/middleware/` logs s
   }
 }
 ```
+
+## Release installation and first administrator
+
+Copy [.env.example](.env.example) to an ignored local configuration or configure the host environment. Production requires HTTPS origins, a stable Better Auth secret, a MongoDB replica set or sharded database and a Gemini key. Configure the Google, Resend, ImgBB and sandbox checkout credentials for the corresponding features. The client build and the API must agree on the exact browser origin.
+
+1. Run `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:db` and `npm run build`. The integration suite creates disposable replica sets. The local Playwright server also uses a temporary database. Only the test launcher provides its randomly generated login fixture secret.
+2. Back up the intended database. Review the target and permissions, then run `npm run db:setup` with the migration account before starting the updated build. This version adds private saved packages, notification and account indexes, and compatible profile and review fields. Investigate conflicting indexes or invalid existing data before retrying. Do not reset a shared database. Keep the application identity separate from the migration account.
+3. Start the compiled service with `npm start`. Check `/api/v1/health` and `/api/v1/ready`. Keep the interactive setup commands out of web startup and automated deployment. Seed only a disposable development or test target.
+4. To enroll the first operator on a fresh installation, register a dedicated Customer and verify the address using Resend or a verified Google identity. Confirm the identity with the operator. Set `BOOTSTRAP_ADMIN_USER_ID` for the single CLI invocation to that Better Auth user ID, a lowercase 24-character hexadecimal value. Use the identity ID, distinct from the domain profile ID. Run `npm run db:admin`, clear the variable and sign in again. The command refuses unverified, inactive or busy accounts and installations with an existing real administrator. Later changes go through the audited Admin dashboard.
+5. Before rollout, rehearse hosted login, file upload, verification and password reset, recommendations, callbacks, delayed IPN and reconciliation against sandbox credentials. Keep an earlier compatible build and a tested restore plan. During rollback pause new checkouts, preserve the ledger and reconcile any outstanding attempts before enabling checkout again.
+
+### Authorization and moderation changes
+
+- A role or access change invalidates previous sessions in the same transaction. Resolve open commitments before changing roles. Promoting a customer to Manager creates an unauthorized business. Approve it separately after checking the business.
+- The protected profile endpoint updates display fields and contact data atomically. [Identity writes](src/modules/auth/identity.ts) and [directory joins](src/modules/admin/admin.service.ts) depend on the installed Better Auth MongoDB representation. Re-run the auth and administration integration tests on adapter changes. Better Auth manages credentials, OAuth and email changes.
+- Customers list and update their own `/api/v1/me/wishlist`. Managers see published feedback on their own paid, completed events. The Admin-only review decision at `PATCH /api/v1/reviews/:id` requires publication consent, a reason and `If-Match`. Catalogue correction preserves embedded item IDs, prices and booked snapshots.
+- Verification uses `POST /api/auth/send-verification-email`, `POST /api/auth/change-email` and `POST /api/auth/confirm-email`. Links use a URL fragment with an explicit browser confirmation. Change requests require approvals at both the current and new address. Configure the Resend pair to enable these routes. Keep email links, cookies and request bodies out of logs.
+- For operational monitoring, watch readiness failures, request IDs for 5xx responses, database connection saturation, rejected provider requests and the age of unresolved payment attempts. Per-instance request throttling needs a shared limit at the edge when scaling out.

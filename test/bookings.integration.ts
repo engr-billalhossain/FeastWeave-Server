@@ -92,10 +92,85 @@ function api(token: string, path: string, body?: object, headers: Record<string,
 const data = async (response: Response) =>
   z.object({ data: z.unknown() }).parse(await response.json()).data;
 
+test("customer booking details report an existing review without exposing it to other roles", async () => {
+  const customer = await register("ReviewedCustomer");
+  const booking = await collection(db, "bookings").findOne({
+    customerName: "Demo C1",
+    bookingStatus: "Completed",
+    paymentStatus: "Paid",
+  });
+  assert.ok(booking);
+  await collection(db, "bookings").updateOne(
+    { _id: booking._id },
+    { $set: { customerId: customer.profile._id } },
+  );
+  await collection(db, "reviews").updateOne(
+    { bookingId: booking._id },
+    { $set: { customerId: customer.profile._id } },
+  );
+  const result = (await data(await api(customer.token, "/bookings/" + booking._id))) as {
+    reviewSubmitted: boolean;
+  };
+  assert.equal(result.reviewSubmitted, true);
+
+  const manager = await register("ReviewManager");
+  await collection(db, "profiles").updateOne(
+    { _id: manager.profile._id },
+    { $set: { role: "Manager" } },
+  );
+  await collection(db, "bookings").updateOne(
+    { _id: booking._id },
+    { $set: { managerId: manager.profile._id } },
+  );
+  const managerResult = (await data(
+    await api(manager.token, "/bookings/" + booking._id),
+  )) as Record<string, unknown>;
+  assert.equal("reviewSubmitted" in managerResult, false);
+});
+
 async function errorCode(response: Response) {
   const body = (await response.json()) as { error?: { code?: string } };
   return body.error?.code;
 }
+
+test("manager request filters cannot override completed unpaid balances", async () => {
+  const manager = await register("FilterManager");
+  await collection(db, "profiles").updateOne(
+    { _id: manager.profile._id },
+    { $set: { role: "Manager" } },
+  );
+  await collection(db, "bookings").updateMany(
+    { customerName: "Demo C2", bookingStatus: "Completed" },
+    { $set: { managerId: manager.profile._id } },
+  );
+  for (const filters of [
+    "view=requests&awaitingPayment=true",
+    "view=requests&bookingStatus=Completed",
+    "view=events&awaitingPayment=true&bookingStatus=Confirmed",
+    "awaitingPayment=true&paymentStatus=Paid",
+  ]) {
+    const response = await api(manager.token, "/bookings?" + filters);
+    assert.equal(response.status, 422);
+    assert.equal(await errorCode(response), "INVALID_FILTERS");
+  }
+
+  const path = "/bookings?view=events&awaitingPayment=true";
+  const balances = z.array(
+    z.object({
+      bookingStatus: z.literal("Completed"),
+      paymentStatus: z.enum(["Pending", "Failed"]),
+    }),
+  );
+  const unpaid = balances.parse(await data(await api(manager.token, path)));
+  assert.deepEqual(unpaid.map((row) => row.paymentStatus).sort(), ["Failed", "Pending"]);
+  const failed = balances.parse(
+    await data(await api(manager.token, path + "&paymentStatus=Failed")),
+  );
+  assert.deepEqual(
+    failed.map((row) => row.paymentStatus),
+    ["Failed"],
+  );
+});
 
 test("a valid request freezes terms, calculates the total and replays the same key", async () => {
   const customer = await register("BookingCustomer");
@@ -272,6 +347,19 @@ test("transitions follow the state machine and scope reads to the owning parties
   assert.equal((await api(customer.token, path)).status, 200);
   assert.equal((await api(manager.token, path)).status, 200);
 
+  const foreignReview = await api(stranger.token, path + "/reviews", {
+    rating: 4,
+    feedback: "Outside scope",
+    publishConsent: false,
+  });
+  assert.equal(foreignReview.status, 404);
+  const wrongVersion = await api(
+    manager.token,
+    path + "/decision",
+    { decision: "accept" },
+    { "If-Match": '"999"' },
+  );
+  assert.equal(wrongVersion.status, 412);
   const skipped = await api(
     manager.token,
     path + "/progress",
@@ -309,7 +397,7 @@ test("transitions follow the state machine and scope reads to the owning parties
     await api(
       manager.token,
       path + "/progress",
-      { stage: "Preparation" },
+      { nextStatus: "Preparation" },
       {
         "If-Match": '"' + accepted.version + '"',
       },

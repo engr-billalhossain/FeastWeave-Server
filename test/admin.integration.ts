@@ -41,7 +41,7 @@ async function register(name: string) {
   const { token } = z.object({ token: z.string() }).parse(await tokenResponse.json());
   const profile = await collection(db, "profiles").findOne({ userId: user.id });
   assert.ok(profile);
-  return { id: profile._id.toHexString(), token };
+  return { id: profile._id.toHexString(), token, cookie };
 }
 
 before(async () => {
@@ -130,6 +130,47 @@ test("admin APIs authorize privileged actions, audit changes, and serialize last
   });
   assert.equal(promoted.status, 200);
   assert.equal(promoted.headers.get("etag"), '"2"');
+  assert.equal(
+    (await fetch(base + "/api/auth/token", { headers: { cookie: manager.cookie } })).status,
+    401,
+  );
+  const seededCustomer = await collection(db, "profiles").findOne({ userId: "dev:C1" });
+  assert.ok(seededCustomer);
+  const inspected = await request("GET", "/admin/users/" + seededCustomer._id.toHexString(), {
+    token: first.token,
+  });
+  assert.equal(inspected.status, 200);
+  const count = z
+    .object({ data: z.object({ bookingCount: z.number() }) })
+    .parse(await inspected.json()).data.bookingCount;
+  assert.equal(
+    count,
+    await collection(db, "bookings").countDocuments({ customerId: seededCustomer._id }),
+  );
+  assert.ok(count > 0);
+  const directory = await request("GET", "/admin/users?search=Admin&pageSize=1&page=2", {
+    token: first.token,
+  });
+  assert.equal(directory.status, 200);
+  const page = z
+    .object({
+      data: z.array(
+        z.object({
+          user: z.strictObject({
+            id: z.string(),
+            email: z.string(),
+            image: z.string().nullable(),
+            name: z.string(),
+          }),
+        }),
+      ),
+      meta: z.object({ total: z.number(), totalPages: z.number() }),
+    })
+    .parse(await directory.json());
+  assert.equal(page.meta.total, 2);
+  assert.equal(page.meta.totalPages, 2);
+  assert.equal(page.data.length, 1);
+  assert.ok(page.data[0]?.user.name.endsWith("Admin"));
   const managerList = await request("GET", "/admin/managers?search=Catering%20Candidate", {
     token: first.token,
   });
@@ -172,6 +213,49 @@ test("admin APIs authorize privileged actions, audit changes, and serialize last
 
   const offer = await collection(db, "packages").findOne({ name: "Wedding feast" });
   assert.ok(offer);
+  const wish = "/me/wishlist/" + offer._id.toHexString();
+  const owner = { token: customer.token, body: {} };
+  assert.equal((await request("GET", "/me/wishlist", { token: first.token })).status, 403);
+  for (const result of await Promise.all([
+    request("PUT", wish, owner),
+    request("PUT", wish, owner),
+  ]))
+    assert.equal(result.status, 200);
+  assert.equal(await collection(db, "savedPackages").countDocuments({ packageId: offer._id }), 1);
+  const visitor = await register("Other Customer");
+  assert.deepEqual(await (await request("GET", wish, { token: visitor.token })).json(), {
+    data: { saved: false },
+  });
+  assert.deepEqual(await (await request("GET", wish, { token: customer.token })).json(), {
+    data: { saved: true },
+  });
+  const review = await collection(db, "reviews").findOne({ publishConsent: false });
+  assert.ok(review);
+  const publishing = {
+    token: first.token,
+    version: 1,
+    body: { published: true, reason: "Content approved" },
+  };
+  const reviewPath = "/reviews/" + review._id.toHexString();
+  assert.equal((await request("PATCH", reviewPath, publishing)).status, 404);
+  await collection(db, "reviews").updateOne(
+    { _id: review._id },
+    { $set: { publishConsent: true } },
+  );
+  assert.equal(
+    (await request("PATCH", reviewPath, { ...publishing, token: customer.token })).status,
+    403,
+  );
+  assert.equal((await request("PATCH", reviewPath, publishing)).status, 200);
+  assert.equal((await request("PATCH", reviewPath, publishing)).status, 412);
+  const reviews = await request("GET", "/reviews", { token: first.token });
+  assert.equal(reviews.status, 200);
+  assert.equal(
+    z
+      .object({ data: z.array(z.object({ published: z.literal(true) })) })
+      .parse(await reviews.json()).data.length,
+    1,
+  );
   const blocked = await request(
     "PATCH",
     "/admin/packages/" + offer._id.toHexString() + "/moderation",
@@ -193,6 +277,15 @@ test("admin APIs authorize privileged actions, audit changes, and serialize last
     },
   });
 
+  const hidden = await request("GET", "/me/wishlist", { token: customer.token });
+  assert.equal(
+    z.object({ data: z.array(z.object({ offer: z.null() })) }).parse(await hidden.json()).data
+      .length,
+    1,
+  );
+  assert.equal((await request("PUT", wish, owner)).status, 404);
+  assert.equal((await request("DELETE", wish, owner)).status, 204);
+  assert.equal(await collection(db, "savedPackages").countDocuments({ packageId: offer._id }), 0);
   const booking = await collection(db, "bookings").findOne({
     customerName: "Demo C1",
     "snapshot.name": "Wedding feast",

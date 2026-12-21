@@ -88,8 +88,8 @@ export function assistantRouter(env: Env, db: Db | undefined, logger: Logger) {
         found.criteria,
         found.packages,
       );
-      const selected = new Set(selectedIds);
-      const packages = found.packages.filter(({ id }) => selected.has(id));
+      const byId = new Map(found.packages.map((offer) => [offer.id, offer]));
+      const packages = selectedIds.map((id) => byId.get(id)!);
       res.json({
         data: {
           type: "answer",

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { MongoServerError, ObjectId, type Db } from "mongodb";
 import { z } from "zod";
+import { supportsCheckout } from "./amount.js";
 import { recordActivity, requireProfile } from "./activity.js";
 import { atomic } from "./connection.js";
 import {
@@ -85,6 +86,15 @@ export function snapshot(
   const totalMinor = offer.unitPriceMinor * BigInt(guests);
   if (totalMinor < 1n || totalMinor > BigInt(Number.MAX_SAFE_INTEGER)) {
     throw new BookingError("BOOKING_TOTAL_INVALID", "The booking total is too large.");
+  }
+  if (!supportsCheckout(totalMinor)) {
+    throw new BookingError(
+      "BOOKING_TOTAL_INVALID",
+      "Booking totals must be between BDT 10 and BDT 500,000.",
+      {
+        guestCount: ["Choose a guest count that keeps the total between BDT 10 and BDT 500,000."],
+      },
+    );
   }
   // Copy only accepted terms. A package document is never a booking update payload.
   return {
@@ -189,7 +199,21 @@ export async function createBooking(
       if (!offer) {
         throw new BookingError("OFFER_CHANGED", "Offer unavailable or changed.");
       }
-      await requireProfile(db, session, offer.managerId, "Manager");
+      // Fence concurrent promotion/deactivation so an access change cannot
+      // leave a just-created booking without its customer or manager.
+      const parties = await collection(db, "profiles").updateMany(
+        {
+          active: true,
+          $or: [
+            { _id: customer.profileId, role: "Customer" },
+            { _id: offer.managerId, role: "Manager" },
+          ],
+        },
+        { $set: { lastBookingId: _id } },
+        { session },
+      );
+      if (parties.matchedCount !== 2)
+        throw new BookingError("PACKAGE_UNAVAILABLE", "Offer unavailable.");
       const business = await collection(db, "businesses").findOne(
         { _id: offer.businessId },
         { session },
@@ -275,6 +299,16 @@ export async function transitionBooking(
       { session, returnDocument: "after" },
     );
     if (!booking) {
+      const owned = await collection(db, "bookings").findOne(
+        { _id: bookingId, ...(cancel ? { customerId: actorId } : { managerId: actorId }) },
+        { session, projection: { _id: 1, version: 1, bookingStatus: 1 } },
+      );
+      if (!owned) throw new BookingError("BOOKING_NOT_FOUND", "Booking not found.");
+      if (owned.bookingStatus === from && owned.version !== version)
+        throw new BookingError(
+          "STALE_VERSION",
+          "This booking changed. Reload it before trying again.",
+        );
       throw new BookingError(
         "BOOKING_CONFLICT",
         "This booking changed. Reload it before trying again.",
@@ -296,10 +330,11 @@ export async function addReview(db: Db, customerId: ObjectId, bookingId: ObjectI
   return atomic(db, async (session) => {
     await requireProfile(db, session, customerId, "Customer");
     const booking = await collection(db, "bookings").findOne(
-      { _id: bookingId, customerId, bookingStatus: "Completed", paymentStatus: "Paid" },
-      { session },
+      { _id: bookingId, customerId },
+      { session, projection: { packageId: 1, bookingStatus: 1, paymentStatus: 1 } },
     );
-    if (!booking) {
+    if (!booking) throw new BookingError("BOOKING_NOT_FOUND", "Booking ineligible for review.");
+    if (booking.bookingStatus !== "Completed" || booking.paymentStatus !== "Paid") {
       throw new BookingError("REVIEW_INELIGIBLE", "Booking ineligible for review.");
     }
     return collection(db, "reviews").insertOne(
