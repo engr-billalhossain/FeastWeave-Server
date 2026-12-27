@@ -13,7 +13,7 @@ import { collection } from "../src/db/models.js";
 import { normalizeName } from "../src/db/names.js";
 import { setupDatabase } from "../src/db/schema.js";
 import { attachmentUrl } from "../src/modules/catalogue/media.js";
-import { seedDevelopment, seedSampleCatalogue } from "../src/db/seed.js";
+import { seedCateringMenus, seedDevelopment, seedSampleCatalogue } from "../src/db/seed.js";
 
 const env = parseEnv({ NODE_ENV: "test", BETTER_AUTH_SECRET: "test-only-".repeat(5) });
 let replica: MongoMemoryReplSet;
@@ -88,7 +88,9 @@ test("featured packages share the catalogue's public projection and visibility c
 test("categories filter published results before pricing, sorting and paging", async () => {
   const categories = (await read("/categories")).data;
   const lunch = categories.find((c) => c.name === "Lunch")!;
-  assert.equal(categories.length, 2);
+  const vegetarian = categories.find((c) => c.slug === "vegetarian");
+  assert.ok(vegetarian);
+  assert.equal((await read("/packages?categoryId=" + vegetarian.id)).meta.total, 0);
   const results = await read(
     "/packages?categoryId=" +
       lunch.id +
@@ -208,7 +210,7 @@ test("only consented, published feedback tied to the paying customer can appear"
   assert.deepEqual(await list(), []);
 });
 
-test("sample catalogue seeding publishes 30 unique-photo packages evenly across categories", async () => {
+test("sample seeding keeps 12 categories and 30 unique-photo packages across Banquet and Lunch", async () => {
   const seedDb = db.client.db("sample_catalogue_test");
   await setupDatabase(seedDb);
   await seedDevelopment(seedDb, "test");
@@ -228,6 +230,7 @@ test("sample catalogue seeding publishes 30 unique-photo packages evenly across 
       item,
     ]),
   );
+  assert.equal(categories.size, 12);
   assert.equal(packages.length, 30);
   const counts: Record<string, number> = {};
   const covers: string[] = [];
@@ -244,4 +247,58 @@ test("sample catalogue seeding publishes 30 unique-photo packages evenly across 
   }
   assert.deepEqual(counts, { Banquet: 15, Lunch: 15 });
   assert.equal(new Set(covers).size, 30);
+});
+
+test("menu seed publishes ten distinct, priced packages per category without replacing edits", async (t) => {
+  const menus = db.client.db("catering_menus_test");
+  await setupDatabase(menus);
+  await assert.rejects(seedCateringMenus(menus, "production"), /Seed requires/);
+  assert.equal(await seedCateringMenus(menus, "test"), 120);
+  const offers = collection(menus, "packages");
+  const edited = await offers.findOne({ name: "Singara & Chai Break" });
+  assert.ok(edited);
+  assert.equal(edited.unitPriceMinor, 12500n);
+  await offers.updateOne({ _id: edited._id }, { $set: { description: "Custom menu" } });
+  assert.equal(await seedCateringMenus(menus, "test"), 0);
+  assert.equal((await offers.findOne({ _id: edited._id }))?.description, "Custom menu");
+  assert.equal(await collection(menus, "media").countDocuments(), 120);
+  assert.equal(await collection(menus, "bookings").countDocuments(), 0);
+  assert.equal(await menus.collection("user").countDocuments(), 0);
+
+  const app = createApp(env, pino({ level: "silent" }), menus).listen(0, "127.0.0.1");
+  t.after(() => {
+    app.close();
+  });
+  await once(app, "listening");
+  const address = app.address();
+  assert.ok(address && typeof address !== "string");
+  const url = "http://127.0.0.1:" + address.port + "/api/v1/packages";
+  const categories = await collection(menus, "categories").find().toArray();
+  assert.equal(categories.length, 12);
+  const names = new Set<string>();
+  const covers = new Set<string>();
+  for (const category of categories) {
+    const response = await fetch(url + "?categoryId=" + category._id);
+    assert.equal(response.status, 200);
+    const { data, meta } = (await response.json()) as {
+      data: { name: string; category: { id: string }; cover: string; unitPriceMinor: number }[];
+      meta: { total: number };
+    };
+    assert.equal(meta.total, 10);
+    for (const card of data) {
+      assert.equal(card.category.id, String(category._id));
+      assert.match(card.cover, /^https:\/\/images\.(pexels|unsplash)\.com\//);
+      assert.ok(card.unitPriceMinor > 0 && card.unitPriceMinor % 100 === 0);
+      names.add(card.name);
+      covers.add(card.cover);
+    }
+  }
+  assert.equal(names.size, 120);
+  assert.equal(covers.size, 120);
+  for (const pkg of await offers.find().toArray()) {
+    assert.equal(pkg.menu.length, 4);
+    assert.ok(pkg.menu[0]?.imageId?.equals(pkg.imageIds[0]!));
+    assert.ok(pkg.menu.every((row) => row.name && row.description && row.foodCategory));
+    assert.ok(pkg.minGuests > 0 && pkg.additionalInfo);
+  }
 });

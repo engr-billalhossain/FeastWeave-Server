@@ -19,6 +19,7 @@
     "db:setup": "tsx src/db/cli.ts setup",
     "db:admin": "tsx src/db/cli.ts admin",
     "db:seed": "tsx src/db/cli.ts seed",
+    "db:menus": "tsx src/db/cli.ts menus",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

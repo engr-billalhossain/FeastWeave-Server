@@ -159,7 +159,9 @@ npm run db:seed
 npm run dev
 ```
 
-`npm run db:seed` adds 30 sample catering packages with distinct Unsplash food photos, split evenly between the Banquet and Lunch categories. The command only accepts a development or test database; it never seeds production.
+`npm run db:seed` adds 12 catering categories with distinct icons. The 30 sample packages have distinct Unsplash food photos and are split evenly between Banquet and Lunch. The command only accepts a development or test database.
+
+For the [120 catering menus](src/db/catering-menus.ts), run `npm run db:menus` after `npm run db:setup` on a development or test database. This independent command adds 10 packages per category with sample BDT prices per guest, minimum guest counts, four dishes, serving details and distinct [Pexels](https://www.pexels.com/) or [Unsplash](https://unsplash.com/) cover photos. The four sample caterers have no login credentials. Existing records are preserved, including any packages from `db:seed`. Repeating the command skips existing menus.
 
 - **Setup** creates collections, updates strict validators with `collMod` and creates missing indexes. It leaves Better Auth collections alone. Resolve conflicting indexes or invalid existing data before rollout. The API verifies schema and index definitions at startup without modifying them. For compiled deployments, run `node dist/db/cli.js setup` with setup privileges before `npm start`.
 - **Development seed** includes setup and uses insert-only upserts with fixed IDs in one transaction. It requires development or test mode and a database ending in `_dev`, `_development` or `_test`. The seven reference bookings use two managers, two customers, an admin, three packages and four sandbox attempts. Synthetic profile IDs and placeholder media exercise relationships without creating sign-in credentials or contacting a gateway.
@@ -186,6 +188,7 @@ See the [relationships, indexes and recovery guide](https://github.com/engr-bill
 | `npm run test:db`                         | Run isolated MongoDB integration and concurrency tests      |
 | `npm run db:setup`                        | Install or refresh the domain validators and indexes        |
 | `npm run db:seed`                         | Initialize development data without replacing existing rows |
+| `npm run db:menus`                        | Add 120 sample menus across 12 catering categories          |
 | `npm run typecheck`                       | Check the application and tests                             |
 | `npm run lint`                            | Run ESLint                                                  |
 | `npm run format` / `npm run format:check` | Apply or check Prettier formatting                          |

@@ -1,6 +1,8 @@
+
 import { createHash } from "node:crypto";
-import { ObjectId, type Db } from "mongodb";
+import { ObjectId, type ClientSession, type Db } from "mongodb";
 import { buildBooking } from "./bookings.js";
+import { cateringMenus } from "./catering-menus.js";
 import { atomic } from "./connection.js";
 import type {
   Booking,
@@ -45,17 +47,146 @@ function business(manager: string, name: string): Business {
   };
 }
 
-function category(name: string, icon: string): Category {
+function category(name: string, icon: string, description: string): Category {
   return {
     ...base(name),
     name,
     normalizedName: normalizeName(name),
     slug: categorySlug(name),
-    description: name + " menus",
+    description,
     icon,
     imageId: null,
     active: true,
   };
+}
+
+const banquet = category("Banquet", "utensils", "Banquet menus");
+const lunch = category("Lunch", "soup", "Lunch menus");
+const categories = [
+  banquet,
+  lunch,
+  category("Breakfast", "coffee", "Start the day with paratha, eggs and milk tea."),
+  category("Dinner", "chef-hat", "Evening menus with grilled mains, rice and sides."),
+  category("Wedding", "heart", "Kacchi biryani, chicken roast and borhani for the big day."),
+  category("Birthday Buffet", "cake", "Party favourites, finger foods and birthday cake."),
+  category("Corporate Dining", "briefcase-business", "Boxed meals and buffets for office events."),
+  category("Family Feast", "users", "Generous sharing platters for family gatherings."),
+  category("Outdoor Grill", "trees", "Charcoal kebabs and grilled chicken for picnics."),
+  category("Mezban", "cooking-pot", "Chattogram-style beef curry, dal and steamed rice."),
+  category("Party Snacks", "party-popper", "Samosas, mini rolls and bites to pass around."),
+  category("Vegetarian", "leaf", "Meat-free menus with paneer, lentils and seasonal vegetables."),
+];
+
+function insertMissing<K extends keyof Collections>(
+  db: Db,
+  session: ClientSession,
+  name: K,
+  rows: Collections[K][],
+) {
+  return db.collection(name).bulkWrite(
+    rows.map((row) => ({
+      updateOne: {
+        filter: { _id: row._id },
+        update: { $setOnInsert: row },
+        upsert: true,
+      },
+    })),
+    { session },
+  );
+}
+
+export function seedCategories(db: Db, environment: string, session: ClientSession) {
+  assertSeedTarget(environment, db.databaseName);
+  return insertMissing(db, session, "categories", categories);
+}
+
+function menuPhoto(photo: number | string) {
+  const url =
+    typeof photo === "number"
+      ? `https://images.pexels.com/photos/${photo}/pexels-photo-${photo}.jpeg?auto=compress&cs=tinysrgb`
+      : `https://images.unsplash.com/photo-${photo}?auto=format`;
+  return url + "&fit=crop&w=960&h=640&q=83";
+}
+
+// Independent of the booking fixtures. These sample managers have no sign-in credentials.
+export async function seedCateringMenus(db: Db, environment: string) {
+  assertSeedTarget(environment, db.databaseName);
+  const kitchens = [
+    business("Menu1", "Shapla Catering"),
+    business("Menu2", "Meghna Kitchen"),
+    business("Menu3", "Bhorer Table"),
+    business("Menu4", "Courtyard Grill"),
+  ];
+  const managers: Profile[] = kitchens.map(({ managerId }) => ({
+    _id: managerId,
+    userId: "dev:menu:" + managerId,
+    role: "Manager",
+    active: true,
+    authorizationVersion: 1,
+    version: 1,
+    createdAt: start,
+    updatedAt: start,
+  }));
+  const media: Collections["media"][] = [];
+  const packages: CateringPackage[] = [];
+  const now = Date.now();
+  for (const [groupIndex, group] of cateringMenus.entries()) {
+    const category = categories.find((entry) => entry.name === group.category);
+    if (!category) throw new Error("Unknown menu category " + group.category);
+    for (const [index, meal] of group.items.entries()) {
+      const kitchen = kitchens[(groupIndex + index) % kitchens.length]!;
+      const key = "catering:" + category.slug + ":" + meal.name;
+      const cover = id("cover:" + key);
+      // Give each category one place on the first page when sorted by recent updates.
+      const createdAt = new Date(now - index);
+      media.push({
+        _id: cover,
+        ownerId: kitchen.managerId,
+        publicId: "demo/menus/" + cover,
+        version: 1,
+        url: menuPhoto(meal.photo),
+        createdAt,
+      });
+      packages.push({
+        _id: id(key),
+        version: 1,
+        createdAt,
+        updatedAt: createdAt,
+        categoryId: category._id,
+        businessId: kitchen._id,
+        managerId: kitchen.managerId,
+        name: meal.name,
+        normalizedName: normalizeName(meal.name),
+        description: meal.description,
+        imageIds: [cover],
+        unitPriceMinor: BigInt(meal.priceBdt) * 100n,
+        currency: "BDT",
+        minGuests: meal.minGuests,
+        menu: meal.dishes.map(([foodCategory, name, description], i) => ({
+          itemId: id(key + ":" + name),
+          foodCategory,
+          name,
+          description,
+          imageId: i === 0 ? cover : null,
+        })),
+        additionalInfo: group.service,
+        available: true,
+        visibility: "Public",
+        moderation: "Allowed",
+        featured: false,
+        archivedAt: null,
+        lastBookingId: null,
+      });
+    }
+  }
+  return atomic(db, async (session) => {
+    await seedCategories(db, environment, session);
+    await insertMissing(db, session, "profiles", managers);
+    await insertMissing(db, session, "businesses", kitchens);
+    await insertMissing(db, session, "media", media);
+    const result = await insertMissing(db, session, "packages", packages);
+    return result.upsertedCount;
+  });
 }
 
 function offer(
@@ -419,7 +550,7 @@ const sampleOffers: readonly SampleOffer[] = [
   },
 ];
 
-function demoOffer(key: string, m1: Business, m2: Business, banquet: Category, lunch: Category) {
+function demoOffer(key: string, m1: Business, m2: Business) {
   const sample = sampleOffers.find((item) => item.key === key);
   if (!sample) throw new Error("Missing sample package " + key + ".");
   return offer(
@@ -514,13 +645,11 @@ export async function seedDevelopment(db: Db, environment: string) {
 
     const m1 = business("M1", "Dhaka Table");
     const m2 = business("M2", "Garden Kitchen");
-    const banquet = category("Banquet", "utensils");
-    const lunch = category("Lunch", "soup");
-    const p1 = demoOffer("P1", m1, m2, banquet, lunch);
-    const p2 = demoOffer("P2", m1, m2, banquet, lunch);
-    const p3 = demoOffer("P3", m1, m2, banquet, lunch);
+    const p1 = demoOffer("P1", m1, m2);
+    const p2 = demoOffer("P2", m1, m2);
+    const p3 = demoOffer("P3", m1, m2);
     for (const owner of [m1, m2]) await put("businesses", owner);
-    for (const group of [banquet, lunch]) await put("categories", group);
+    await seedCategories(db, environment, session);
     for (const pkg of [p1, p2, p3]) {
       const publicId = "demo/" + pkg._id.toHexString();
       await put("media", {
@@ -615,13 +744,11 @@ export async function seedSampleCatalogue(db: Db, environment: string) {
 
     const m1 = business("M1", "Dhaka Table");
     const m2 = business("M2", "Garden Kitchen");
-    const banquet = category("Banquet", "utensils");
-    const lunch = category("Lunch", "soup");
     for (const owner of [m1, m2]) await put("businesses", owner);
-    for (const group of [banquet, lunch]) await put("categories", group);
+    await seedCategories(db, environment, session);
 
     for (const sample of sampleOffers) {
-      const pkg = demoOffer(sample.key, m1, m2, banquet, lunch);
+      const pkg = demoOffer(sample.key, m1, m2);
       await put("packages", pkg);
       await db.collection("media").updateOne(
         { _id: pkg.imageIds[0]! },

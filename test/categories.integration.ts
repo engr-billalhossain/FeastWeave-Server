@@ -14,6 +14,7 @@ import { connectDatabase } from "../src/db/connection.js";
 import { collection } from "../src/db/models.js";
 import { setupDatabase } from "../src/db/schema.js";
 import { seedDevelopment } from "../src/db/seed.js";
+import { createCategory } from "../src/modules/categories/category.validation.js";
 
 const env = parseEnv({ NODE_ENV: "test", BETTER_AUTH_SECRET: randomBytes(36).toString("base64") });
 const path = "/api/v1/categories";
@@ -146,9 +147,20 @@ test("every admin operation requires a live, active Admin profile", async () => 
   assert.equal((await fetch(base + path, { method: "POST" })).status, 404);
 });
 
+test("the 12 public catering categories have distinct, supported icons and slugs", async () => {
+  const rows = await list();
+  assert.equal(rows.length, 12);
+  assert.equal(new Set(rows.map((row) => row.icon)).size, 12);
+  assert.equal(new Set(rows.map((row) => row.slug)).size, 12);
+  for (const { name, slug, description, icon } of rows) {
+    assert.ok(icon);
+    assert.equal(createCategory.parse({ name, description, icon }).slug, slug);
+  }
+});
+
 test("ranked public list and detail hide inactive categories and never expose counts or internal fields", async () => {
   assert.deepEqual(
-    (await list()).map(({ slug }) => slug),
+    (await list()).slice(0, 2).map(({ slug }) => slug),
     ["banquet", "lunch"],
   );
   const response = await request("POST", "", {
