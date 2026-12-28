@@ -85,7 +85,7 @@ export function bookingRouter(env: Env, auth: Auth | null, db?: Db) {
       context(res),
       parse(bookingId, req.params.id),
       expectedVersion(req),
-      choice === "accept" ? "Confirmed" : "Rejected",
+      choice === "accept" ? "Awaiting Payment" : "Rejected",
     );
     res.json({ data });
   });

@@ -2,6 +2,7 @@ import type { Db, ObjectId } from "mongodb";
 
 export const stages = [
   "Pending",
+  "Awaiting Payment",
   "Confirmed",
   "Preparation",
   "In Progress",

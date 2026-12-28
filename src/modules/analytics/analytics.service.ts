@@ -43,7 +43,12 @@ const zeroReceipts: Receipts = {
 };
 const zeroBalance: Balance = { outstandingCount: 0, outstandingMinor: "0" };
 const outstanding = [
-  { $match: { bookingStatus: "Completed", paymentStatus: { $in: ["Pending", "Failed"] } } },
+  {
+    $match: {
+      bookingStatus: { $in: ["Awaiting Payment", "Confirmed", "Completed"] },
+      paymentStatus: { $in: ["Pending", "Failed"] },
+    },
+  },
   {
     $group: {
       _id: null,
@@ -190,7 +195,10 @@ async function bookings(db: Db, session: ClientSession, profile: Profile, period
     facets.popularPackages = [
       {
         $match: {
-          bookingStatus: { $in: ["Confirmed", "Preparation", "In Progress", "Completed"] },
+          // Acceptance now precedes payment. Only verified transactions contribute to revenue.
+          bookingStatus: {
+            $in: ["Awaiting Payment", "Confirmed", "Preparation", "In Progress", "Completed"],
+          },
         },
       },
       ...ranking("$packageId", "$snapshot.name"),

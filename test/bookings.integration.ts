@@ -13,7 +13,7 @@ import { createApp } from "../src/app.js";
 import { parseEnv } from "../src/config/env.js";
 import { connectDatabase } from "../src/db/connection.js";
 import { collection } from "../src/db/models.js";
-import { buildAttempt } from "../src/db/payments.js";
+import { applyPaymentResult, buildAttempt, reservePayment } from "../src/db/payments.js";
 import { setupDatabase } from "../src/db/schema.js";
 import { seedDevelopment } from "../src/db/seed.js";
 
@@ -144,9 +144,8 @@ test("manager request filters cannot override completed unpaid balances", async 
     { $set: { managerId: manager.profile._id } },
   );
   for (const filters of [
-    "view=requests&awaitingPayment=true",
     "view=requests&bookingStatus=Completed",
-    "view=events&awaitingPayment=true&bookingStatus=Confirmed",
+    "view=events&awaitingPayment=true&bookingStatus=Awaiting%20Payment",
     "awaitingPayment=true&paymentStatus=Paid",
   ]) {
     const response = await api(manager.token, "/bookings?" + filters);
@@ -226,6 +225,17 @@ test("a valid request freezes terms, calculates the total and replays the same k
   assert.equal(booking.snapshot.packageVersion, 9);
   assert.equal(booking.snapshot.menu.length, 2);
   assert.deepEqual(booking.actions, ["cancel"]);
+
+  const managerRequests = await api(manager.token, "/bookings?view=requests&pageSize=50");
+  assert.equal(managerRequests.status, 200);
+  const requestHistory = z
+    .object({ data: z.array(z.object({ id: z.string(), bookingStatus: z.string() })) })
+    .parse(await managerRequests.json()).data;
+  assert.ok(
+    requestHistory.some(
+      (request) => request.id === booking.id && request.bookingStatus === "Pending",
+    ),
+  );
 
   await collection(db, "packages").updateOne(
     { _id: offer._id },
@@ -381,7 +391,76 @@ test("transitions follow the state machine and scope reads to the owning parties
       },
     ),
   )) as { version: number; bookingStatus: string };
-  assert.equal(accepted.bookingStatus, "Confirmed");
+  assert.equal(accepted.bookingStatus, "Awaiting Payment");
+
+  const unpaidProgress = await api(
+    manager.token,
+    path + "/progress",
+    { stage: "Preparation" },
+    { "If-Match": '"' + accepted.version + '"' },
+  );
+  assert.equal(unpaidProgress.status, 409);
+
+  const failedReservation = await reservePayment(
+    db,
+    customer.profile._id,
+    new ObjectId(created.id),
+    "transition-payment-failed",
+    "sandbox",
+    "transition-payment-failed",
+  );
+  await applyPaymentResult(
+    db,
+    failedReservation.attempt._id,
+    {
+      status: "Failed",
+      merchantTransactionId: failedReservation.attempt.merchantTransactionId,
+      environment: "sandbox",
+      amountMinor: failedReservation.attempt.amountMinor,
+      currency: failedReservation.attempt.currency,
+      risk: "clear",
+      reason: "failed",
+    },
+    "transition-payment-failed",
+  );
+  const retryable = (await data(await api(customer.token, path))) as {
+    bookingStatus: string;
+    paymentStatus: string;
+    actions: string[];
+  };
+  assert.equal(retryable.bookingStatus, "Awaiting Payment");
+  assert.equal(retryable.paymentStatus, "Failed");
+  assert.deepEqual(retryable.actions, ["cancel", "checkout", "retry"]);
+
+  const reservation = await reservePayment(
+    db,
+    customer.profile._id,
+    new ObjectId(created.id),
+    "transition-payment",
+    "sandbox",
+    "transition-payment",
+  );
+  await applyPaymentResult(
+    db,
+    reservation.attempt._id,
+    {
+      status: "Paid",
+      merchantTransactionId: reservation.attempt.merchantTransactionId,
+      environment: "sandbox",
+      amountMinor: reservation.attempt.amountMinor,
+      currency: reservation.attempt.currency,
+      risk: "clear",
+      providerReference: "transition-payment-reference",
+      method: "test-card",
+    },
+    "transition-payment",
+  );
+  const paidBooking = await collection(db, "bookings").findOne({
+    _id: new ObjectId(created.id),
+  });
+  assert.ok(paidBooking);
+  assert.equal(paidBooking.bookingStatus, "Confirmed");
+  assert.equal(paidBooking.paymentStatus, "Paid");
 
   const stale = await api(
     manager.token,
@@ -399,7 +478,7 @@ test("transitions follow the state machine and scope reads to the owning parties
       path + "/progress",
       { nextStatus: "Preparation" },
       {
-        "If-Match": '"' + accepted.version + '"',
+        "If-Match": '"' + paidBooking.version + '"',
       },
     ),
   )) as { version: number };
@@ -440,8 +519,8 @@ test("transitions follow the state machine and scope reads to the owning parties
   )) as { bookingStatus: string; completedAt: string; canPay: boolean; paymentStatus: string };
   assert.equal(completed.bookingStatus, "Completed");
   assert.ok(completed.completedAt);
-  assert.equal(completed.paymentStatus, "Pending");
-  assert.equal(completed.canPay, true);
+  assert.equal(completed.paymentStatus, "Paid");
+  assert.equal(completed.canPay, false);
 });
 
 test("only the owning customer cancels a pending request", async () => {

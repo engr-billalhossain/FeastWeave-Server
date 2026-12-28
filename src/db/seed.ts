@@ -1,4 +1,3 @@
-
 import { createHash } from "node:crypto";
 import { ObjectId, type ClientSession, type Db } from "mongodb";
 import { buildBooking } from "./bookings.js";

@@ -11,7 +11,9 @@ npm ci
 npm run dev:local
 ```
 
-For a self-contained development environment, `dev:local` starts a loopback MongoDB replica set, applies the domain schema, and stores its data and a generated signing secret in the ignored `.local/` directory. This command always uses the local database, even when a MongoDB URI is configured. The first run downloads a MongoDB binary if needed. Keep this directory private. Use `npm run dev` instead for a separately configured database.
+For a self-contained development environment, `dev:local` starts a loopback MongoDB replica set, applies the domain schema, and stores its data in the ignored `.local/` directory. This command always uses the local database, even when a MongoDB URI is configured. The first run downloads a MongoDB binary if needed. Use `npm run dev` for a separately configured database.
+
+`dev:local` reuses `.local/auth-secret` when present so Better Auth can read the local database's encrypted signing key even after you add a different `BETTER_AUTH_SECRET` to `.env`. If the file is absent, it uses `BETTER_AUTH_SECRET` or generates and saves a local secret when unset. Keep the secret with its database and keep `.local/` private.
 
 Start the client on [localhost:3000](http://localhost:3000) and try [Register](http://localhost:3000/register) or [Login](http://localhost:3000/login). Use the exact configured hostname in the browser.
 
@@ -47,7 +49,7 @@ https://<public-api-host>/api/v1/payments/sslcommerz/ipn
 
 Checkout accepts only an empty body and a customer idempotency key. The server reserves the authenticated owner's full immutable booking amount, initializes one hosted session, and allows only SSLCOMMERZ's sandbox host as the redirect destination. Success returns and IPN notifications are independently checked against the official validation API. Failure/cancellation redirects are not payment evidence; the server queries the merchant transaction and holds uncertain outcomes for scheduled reconciliation. The worker polls due open attempts once per minute and never closes a reservation based on a timeout.
 
-For manual verification, complete a booking through the Manager workflow, then initiate its full payment from the owning Customer account. Use only sandbox payment methods and test credentials from the SSLCOMMERZ account. Verify the customer sees Paid only after server validation and that the manager's Payment history shows the receipt and no outstanding balance. Retry the IPN to verify idempotency; forged status, amount, or return-URL fields must not change settlement. The client repository's [sandbox walkthrough](https://github.com/engr-billalhossain/FeastWeave-Client#sandbox-payment-verification) lists the paired UI checks.
+For manual verification, submit a Customer request and accept it through the Manager workflow. The request moves to `Awaiting Payment`; only then can its owner initiate the full payment. A verified successful payment changes it to `Confirmed`, after which the Manager can begin preparation. Use only sandbox payment methods and test credentials from the SSLCOMMERZ account. Verify Customer, Manager and Admin booking/payment views update from the persisted result. Retry the IPN to verify idempotency; forged status, amount, or return-URL fields must not change settlement. The client repository's [sandbox walkthrough](https://github.com/engr-billalhossain/FeastWeave-Client#sandbox-payment-verification) lists the paired UI checks.
 
 ## Authentication
 
@@ -104,11 +106,11 @@ The [access middleware](src/middleware/access.ts) checks the live Better Auth se
 | `GET /api/v1/notifications`                 | Authenticated account only. Lists recipient-scoped notifications with pagination and optional unread filtering.                           |
 | `GET /api/v1/bookings`                      | Customer's bookings only; supports scoped search and status filters.                                                                      |
 | `GET /api/v1/bookings/:id`                  | Customer's own booking, assigned Manager's booking or Admin read. Foreign records return 404.                                             |
-| `POST /api/v1/bookings/:id/cancel`          | Owning Customer only, Pending state and current `If-Match` version.                                                                       |
-| `POST /api/v1/bookings/:id/checkout`        | Owning Customer only, Completed unpaid booking, empty body and `Idempotency-Key`; amount comes from the immutable snapshot.               |
+| `POST /api/v1/bookings/:id/cancel`          | Owning Customer only, Pending or unpaid `Awaiting Payment` state and current `If-Match` version.                                          |
+| `POST /api/v1/bookings/:id/checkout`        | Owning Customer only, Manager-accepted unpaid booking, empty body and `Idempotency-Key`; amount comes from the immutable snapshot.        |
 | `GET /api/v1/payments`                      | Own Customer attempts, assigned Manager attempts or Admin read, with scoped filters and pagination.                                       |
 | `GET /api/v1/payments/:id`                  | Payment detail within the same customer/manager scope; foreign records return 404.                                                        |
-| `GET /api/v1/payments/summary`              | Manager/Admin only; verified gross, refunds, successful count and completed unpaid balances.                                              |
+| `GET /api/v1/payments/summary`              | Manager/Admin only; verified gross, refunds, successful count and unpaid accepted balances.                                               |
 | `POST /api/v1/payments/sslcommerz/ipn`      | Public provider notification; persist and independently validate before acknowledging.                                                    |
 | `POST /api/v1/payments/sslcommerz/:outcome` | Public `success`, `failure` or `cancel` return; fixed 303 to the client, with no settlement based on posted fields.                       |
 | [Package management](#catering-packages)    | Managers manage their own offers. Admins can inspect packages across businesses.                                                          |
@@ -136,7 +138,7 @@ Run `npm run db:setup` before starting the updated API on an existing database. 
 
 ## Dashboard analytics
 
-Run `npm run db:setup` before deploying the new booking date index. The [analytics routes](src/modules/analytics/analytics.routes.ts) require an active account and a bearer token. `GET /api/v1/analytics/overview` reports the customer's own activity, the manager's assigned business or the entire platform for an Admin. `GET /api/v1/analytics/payments` returns just the financial totals and scope metadata. Supply optional inclusive local dates, for example `?dateFrom=2026-01-01&dateTo=2026-02-28`. Omitting both selects all time.
+Run `npm run db:setup` before deploying the booking lifecycle validator and date index changes. The [analytics routes](src/modules/analytics/analytics.routes.ts) require an active account and a bearer token. `GET /api/v1/analytics/overview` reports the customer's own activity, the manager's assigned business or the entire platform for an Admin. `GET /api/v1/analytics/payments` returns just the financial totals and scope metadata. Supply optional inclusive local dates, for example `?dateFrom=2026-01-01&dateTo=2026-02-28`. Omitting both selects all time.
 
 [MongoDB pipelines](src/modules/analytics/analytics.service.ts) read one snapshot. Booking cohorts use request creation time, including the currently unpaid completed subset. Revenue uses settlement verification time. Each ever-settled booking contributes its full amount and one success, even after a refund. A verified full reversal contributes once to refunds on its own date. Net equals gross less refunds and can be negative. All reporting days and months use Asia/Dhaka. Aggregate money is serialized as integer strings in BDT minor units.
 

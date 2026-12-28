@@ -1,11 +1,11 @@
 // Opt-in development environment. All data stays in this ignored project folder.
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadEnvFile } from "node:process";
 import { MongoMemoryReplSet } from "mongodb-memory-server-core";
 import { connectDatabase } from "../src/db/connection.js";
 import { setupDatabase } from "../src/db/schema.js";
+import { localAuthSecret } from "./local-auth.js";
 
 if (existsSync(".env")) loadEnvFile();
 if (process.env.NODE_ENV && process.env.NODE_ENV !== "development") {
@@ -13,12 +13,10 @@ if (process.env.NODE_ENV && process.env.NODE_ENV !== "development") {
 }
 const dbPath = resolve(".local/mongo");
 mkdirSync(dbPath, { recursive: true });
-if (!process.env.BETTER_AUTH_SECRET) {
-  const path = ".local/auth-secret";
-  if (!existsSync(path))
-    writeFileSync(path, randomBytes(48).toString("base64url"), { flag: "wx", mode: 0o600 });
-  process.env.BETTER_AUTH_SECRET = readFileSync(path, "utf8");
-}
+process.env.BETTER_AUTH_SECRET = localAuthSecret(
+  ".local/auth-secret",
+  process.env.BETTER_AUTH_SECRET,
+);
 const replica = await MongoMemoryReplSet.create({
   instanceOpts: [{ dbPath, port: 27187, launchTimeout: 60000 }],
   replSet: { name: "feastweave", count: 1, ip: "127.0.0.1", storageEngine: "wiredTiger" },

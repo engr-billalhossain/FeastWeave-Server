@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { createApp } from "../src/app.js";
 import { parseEnv } from "../src/config/env.js";
+import { transitionBooking } from "../src/db/bookings.js";
 import { connectDatabase } from "../src/db/connection.js";
 import { collection } from "../src/db/models.js";
 import { setupDatabase } from "../src/db/schema.js";
@@ -119,11 +120,12 @@ test("T25 admin reconciles each month, all statuses, retries, balances and accep
     refundedMinor: "800000",
     netMinor: "5000000",
     successfulCount: 2,
-    outstandingCount: 2,
-    outstandingMinor: "2200000",
+    outstandingCount: 3,
+    outstandingMinor: "3700000",
   });
   assert.deepEqual(all.statusCounts, {
     Pending: 1,
+    "Awaiting Payment": 0,
     Confirmed: 1,
     Preparation: 0,
     "In Progress": 0,
@@ -160,8 +162,8 @@ test("each manager sees only their packages, receipts, unpaid bookings and reque
     bookingCount: 4,
     packageCount: 2,
     statusCounts: { Completed: 2, Confirmed: 1 },
-    outstandingCount: 1,
-    outstandingMinor: "1000000",
+    outstandingCount: 2,
+    outstandingMinor: "2500000",
     successfulCount: 1,
     grossReceivedMinor: "5000000",
     refundedMinor: "0",
@@ -186,6 +188,42 @@ test("each manager sees only their packages, receipts, unpaid bookings and reque
   }
 });
 
+test("acceptance counts toward popularity before payment without booking revenue", async () => {
+  const pending = await booking("B7");
+  const bookings = collection(db, "bookings");
+  const before = await report("M2");
+  try {
+    await transitionBooking(
+      db,
+      pending.managerId,
+      pending._id,
+      pending.version,
+      "Awaiting Payment",
+      "test-accept",
+    );
+    const accepted = await report("M2");
+    assert.partialDeepStrictEqual(accepted, {
+      statusCounts: { "Awaiting Payment": 1, Pending: 0 },
+      popularPackages: [{ name: "Garden lunch", count: 3 }],
+      outstandingCount: 2,
+      successfulCount: before.successfulCount,
+      grossReceivedMinor: before.grossReceivedMinor,
+    });
+  } finally {
+    await bookings.updateOne(
+      { _id: pending._id },
+      {
+        $set: {
+          bookingStatus: pending.bookingStatus,
+          history: pending.history,
+          updatedAt: pending.updatedAt,
+          version: pending.version,
+        },
+      },
+    );
+  }
+});
+
 test("customers see personal gross paid and outstanding including failed or absent attempts", async () => {
   const first = await report("C1");
   const second = await report("C2");
@@ -196,7 +234,8 @@ test("customers see personal gross paid and outstanding including failed or abse
     successfulCount: 2,
     grossReceivedMinor: "5800000",
     refundedMinor: "800000",
-    outstandingCount: 0,
+    outstandingCount: 1,
+    outstandingMinor: "1500000",
   });
   assert.partialDeepStrictEqual(second, {
     scope: "Customer",
@@ -269,7 +308,7 @@ test("an empty period keeps inventory, returns zeroes, and never invents activit
   });
   for (const key of ["recent", "monthly", "popularPackages", "byManager"])
     assert.deepEqual(empty[key], []);
-  assert.deepEqual(Object.values(empty.statusCounts as object), Array(7).fill(0));
+  assert.deepEqual(Object.values(empty.statusCounts as object), Array(8).fill(0));
 });
 
 test("a wide interval preserves all activity without expanding centuries of empty points", async () => {

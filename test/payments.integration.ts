@@ -128,7 +128,7 @@ function api(token: string, path: string, body?: object, headers: Record<string,
 const data = async (response: Response) =>
   z.object({ data: z.unknown() }).parse(await response.json()).data;
 
-async function completeBooking(customerToken: string, managerToken: string, managerId: ObjectId) {
+async function acceptBooking(customerToken: string, managerToken: string, managerId: ObjectId) {
   const offer = await collection(db, "packages").findOne({ name: "Garden lunch" });
   assert.ok(offer);
   await collection(db, "packages").updateOne(
@@ -159,57 +159,39 @@ async function completeBooking(customerToken: string, managerToken: string, mana
       .status,
     409,
   );
-  const confirmed = (await data(
+  const accepted = (await data(
     await api(
       managerToken,
       path + "/decision",
       { decision: "accept" },
       { "If-Match": `"${created.version}"` },
     ),
-  )) as { version: number };
-  const preparing = (await data(
-    await api(
-      managerToken,
-      path + "/progress",
-      { stage: "Preparation" },
-      { "If-Match": `"${confirmed.version}"` },
-    ),
-  )) as { version: number };
-  await collection(db, "bookings").updateOne(
-    { _id: new ObjectId(created.id) },
-    { $set: { eventDate: localDay() } },
-  );
-  const serving = (await data(
-    await api(
-      managerToken,
-      path + "/progress",
-      { stage: "In Progress" },
-      { "If-Match": `"${preparing.version}"` },
-    ),
-  )) as { version: number };
-  const completed = (await data(
-    await api(
-      managerToken,
-      path + "/progress",
-      { stage: "Completed" },
-      { "If-Match": `"${serving.version}"` },
-    ),
-  )) as { id: string; bookingStatus: string; paymentStatus: string };
-  assert.equal(completed.bookingStatus, "Completed");
-  assert.equal(completed.paymentStatus, "Pending");
-  return completed;
+  )) as { id: string; version: number; bookingStatus: string };
+  assert.equal(accepted.bookingStatus, "Awaiting Payment");
+  return accepted;
 }
 
-test("only the owner can reserve one full completed-booking payment; verified IPN settles once", async () => {
+test("accepted bookings require customer payment before confirmation and settle once", async () => {
   const customer = await register("PaymentCustomer");
   const manager = await register("PaymentManager");
   const stranger = await register("PaymentStranger");
+  const admin = await register("PaymentAdmin");
   await collection(db, "profiles").updateOne(
     { _id: manager.profile._id },
     { $set: { role: "Manager" } },
   );
-  const booking = await completeBooking(customer.token, manager.token, manager.profile._id);
+  await collection(db, "profiles").updateOne(
+    { _id: admin.profile._id },
+    { $set: { role: "Admin" } },
+  );
+  const booking = await acceptBooking(customer.token, manager.token, manager.profile._id);
   const checkoutPath = `/bookings/${booking.id}/checkout`;
+  const requestHistory = z
+    .object({ data: z.array(z.object({ id: z.string(), bookingStatus: z.string() })) })
+    .parse(
+      await (await api(manager.token, "/bookings?view=requests&search=PaymentCustomer")).json(),
+    );
+  assert.deepEqual(requestHistory.data, [{ id: booking.id, bookingStatus: "Awaiting Payment" }]);
 
   assert.equal(
     (await api(stranger.token, checkoutPath, {}, { "Idempotency-Key": "foreign-key" })).status,
@@ -265,6 +247,29 @@ test("only the owner can reserve one full completed-booking payment; verified IP
   assert.equal((await callback()).status, 200);
   assert.equal((await callback()).status, 200);
 
+  const customerBooking = (await data(await api(customer.token, "/bookings/" + booking.id))) as {
+    bookingStatus: string;
+    paymentStatus: string;
+    history: { to: string }[];
+  };
+  assert.equal(customerBooking.bookingStatus, "Confirmed");
+  assert.equal(customerBooking.paymentStatus, "Paid");
+  assert.equal(customerBooking.history.at(-1)?.to, "Confirmed");
+  const adminBooking = z
+    .object({
+      data: z.array(
+        z.object({
+          id: z.string(),
+          bookingStatus: z.string(),
+          paymentStatus: z.string(),
+        }),
+      ),
+    })
+    .parse(await (await api(admin.token, "/admin/bookings?search=PaymentCustomer")).json())
+    .data.find((row) => row.id === booking.id);
+  assert.equal(adminBooking?.bookingStatus, "Confirmed");
+  assert.equal(adminBooking?.paymentStatus, "Paid");
+
   const listed = z
     .object({
       data: z.array(z.object({ id: z.string(), status: z.string(), amountMinor: z.number() })),
@@ -291,6 +296,12 @@ test("only the owner can reserve one full completed-booking payment; verified IP
     .parse(await (await api(manager.token, "/payments")).json());
   assert.equal(managerRows.data[0]?.status, "Paid");
   assert.equal(managerRows.data[0]?.customerName, "PaymentCustomer");
+  const managerBooking = (await data(await api(manager.token, "/bookings/" + booking.id))) as {
+    bookingStatus: string;
+    paymentStatus: string;
+  };
+  assert.equal(managerBooking.bookingStatus, "Confirmed");
+  assert.equal(managerBooking.paymentStatus, "Paid");
   const summary = z
     .object({
       data: z.object({
@@ -312,6 +323,13 @@ test("only the owner can reserve one full completed-booking payment; verified IP
     summary: /Payment Paid/,
   });
   assert.equal(paidNotifications, 1);
+  const managerPaymentNotice = await collection(db, "notifications").countDocuments({
+    recipientId: manager.profile._id,
+    bookingId: new ObjectId(booking.id),
+    type: "payment",
+    summary: /Verified payment received/,
+  });
+  assert.equal(managerPaymentNotice, 1);
 });
 
 test("redirect callbacks do not trust posted status, amount, or return URLs", async () => {
@@ -321,7 +339,7 @@ test("redirect callbacks do not trust posted status, amount, or return URLs", as
     { _id: manager.profile._id },
     { $set: { role: "Manager" } },
   );
-  const booking = await completeBooking(customer.token, manager.token, manager.profile._id);
+  const booking = await acceptBooking(customer.token, manager.token, manager.profile._id);
   const checkout = await api(
     customer.token,
     `/bookings/${booking.id}/checkout`,

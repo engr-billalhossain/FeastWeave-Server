@@ -192,7 +192,7 @@ export const validators: Record<keyof Collections, Document> = {
       history: {
         bsonType: "array",
         minItems: 1,
-        maxItems: 5,
+        maxItems: 6,
         items: object<Collections["bookings"]["history"][number]>({
           actorId: id,
           from: { enum: [null, ...stages] },
@@ -213,9 +213,32 @@ export const validators: Record<keyof Collections, Document> = {
         $or: [
           { bookingStatus: "Completed", completedAt: presentDate },
           {
-            bookingStatus: { $ne: "Completed" },
+            bookingStatus: { $in: ["Pending", "Rejected"] },
             completedAt: null,
             paymentStatus: "Pending",
+            activeAttemptId: null,
+          },
+          {
+            bookingStatus: "Cancelled",
+            completedAt: null,
+            paymentStatus: { $in: ["Pending", "Failed"] },
+            activeAttemptId: null,
+            settledAttemptId: null,
+          },
+          {
+            bookingStatus: "Awaiting Payment",
+            completedAt: null,
+            paymentStatus: { $in: ["Pending", "Failed"] },
+          },
+          {
+            bookingStatus: { $in: ["Confirmed", "Preparation", "In Progress"] },
+            completedAt: null,
+            paymentStatus: { $in: ["Pending", "Failed"] },
+          },
+          {
+            bookingStatus: { $in: ["Confirmed", "Preparation", "In Progress"] },
+            completedAt: null,
+            paymentStatus: { $in: ["Paid", "Refunded"] },
             activeAttemptId: null,
           },
         ],

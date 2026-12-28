@@ -255,7 +255,8 @@ export async function createBooking(
 }
 
 const previous: Record<Exclude<Stage, "Pending">, Stage> = {
-  Confirmed: "Pending",
+  "Awaiting Payment": "Pending",
+  Confirmed: "Awaiting Payment",
   Rejected: "Pending",
   Cancelled: "Pending",
   Preparation: "Confirmed",
@@ -274,37 +275,49 @@ export async function transitionBooking(
   if (!Object.hasOwn(previous, to)) {
     throw new BookingError("INVALID_TRANSITION", "That change is not allowed from this state.");
   }
-  const from = previous[to];
   const cancel = to === "Cancelled";
+  const fromStates: Stage[] = to === "Cancelled" ? ["Pending", "Awaiting Payment"] : [previous[to]];
   return atomic(db, async (session) => {
     await requireProfile(db, session, actorId, cancel ? "Customer" : "Manager");
     const at = new Date();
-    const booking = await collection(db, "bookings").findOneAndUpdate(
-      {
-        _id: bookingId,
-        version,
-        bookingStatus: from,
-        ...(cancel ? { customerId: actorId } : { managerId: actorId }),
-        ...(to === "In Progress" ? { eventDate: { $lte: localEventDay(at) } } : {}),
-      },
-      {
-        $set: {
-          bookingStatus: to,
-          updatedAt: at,
-          ...(to === "Completed" ? { completedAt: at } : {}),
+    let booking: Booking | null = null;
+    for (const from of fromStates) {
+      booking = await collection(db, "bookings").findOneAndUpdate(
+        {
+          _id: bookingId,
+          version,
+          bookingStatus: from,
+          ...(cancel
+            ? {
+                customerId: actorId,
+                paymentStatus: { $in: ["Pending", "Failed"] },
+                activeAttemptId: null,
+                settledAttemptId: null,
+                reconciliationRequired: false,
+              }
+            : { managerId: actorId }),
+          ...(to === "In Progress" ? { eventDate: { $lte: localEventDay(at) } } : {}),
         },
-        $push: { history: { actorId, from, to, at } },
-        $inc: { version: 1 },
-      },
-      { session, returnDocument: "after" },
-    );
+        {
+          $set: {
+            bookingStatus: to,
+            updatedAt: at,
+            ...(to === "Completed" ? { completedAt: at } : {}),
+          },
+          $push: { history: { actorId, from, to, at } },
+          $inc: { version: 1 },
+        },
+        { session, returnDocument: "after" },
+      );
+      if (booking) break;
+    }
     if (!booking) {
       const owned = await collection(db, "bookings").findOne(
         { _id: bookingId, ...(cancel ? { customerId: actorId } : { managerId: actorId }) },
         { session, projection: { _id: 1, version: 1, bookingStatus: 1 } },
       );
       if (!owned) throw new BookingError("BOOKING_NOT_FOUND", "Booking not found.");
-      if (owned.bookingStatus === from && owned.version !== version)
+      if (fromStates.includes(owned.bookingStatus) && owned.version !== version)
         throw new BookingError(
           "STALE_VERSION",
           "This booking changed. Reload it before trying again.",

@@ -81,7 +81,7 @@ export async function reservePayment(
     );
     if (!original) throw new PaymentError(404, "BOOKING_NOT_FOUND", "Booking not found.");
     if (
-      original.bookingStatus !== "Completed" ||
+      !["Awaiting Payment", "Confirmed", "Completed"].includes(original.bookingStatus) ||
       !["Pending", "Failed"].includes(original.paymentStatus) ||
       original.activeAttemptId ||
       original.settledAttemptId ||
@@ -102,7 +102,7 @@ export async function reservePayment(
       {
         _id: bookingId,
         customerId,
-        bookingStatus: "Completed",
+        bookingStatus: { $in: ["Awaiting Payment", "Confirmed", "Completed"] },
         paymentStatus: { $in: ["Pending", "Failed"] },
         activeAttemptId: null,
         settledAttemptId: null,
@@ -192,11 +192,11 @@ export async function applyPaymentResult(
           customerId: attempt.customerId,
           managerId: attempt.managerId,
           businessId: attempt.businessId,
-          bookingStatus: "Completed",
+          bookingStatus: { $in: ["Awaiting Payment", "Confirmed", "Completed"] },
         },
         { session },
       );
-      if (!booking) throw new Error("Attempt does not match a completed booking.");
+      if (!booking) throw new Error("Attempt does not match a payable booking.");
       const now = new Date();
       const active = attempt.open && booking.activeAttemptId?.equals(attemptId);
       const settled = attempt.everSettled && booking.settledAttemptId?.equals(attemptId);
@@ -316,6 +316,7 @@ export async function applyPaymentResult(
       }
 
       const status = result.status;
+      const confirmsBooking = status === "Paid" && booking.bookingStatus === "Awaiting Payment";
       const updated = await attempts.findOneAndUpdate(
         attemptFilter,
         {
@@ -346,9 +347,20 @@ export async function applyPaymentResult(
             paymentStatus: status,
             activeAttemptId: null,
             updatedAt: now,
+            ...(confirmsBooking ? { bookingStatus: "Confirmed" as const } : {}),
             ...(status === "Paid" ? { settledAttemptId: attemptId, paidAt: now } : {}),
             ...(refund ? { refundedAt: now } : {}),
           },
+          ...(confirmsBooking && {
+            $push: {
+              history: {
+                actorId: booking.customerId,
+                from: "Awaiting Payment",
+                to: "Confirmed",
+                at: now,
+              },
+            },
+          }),
           $inc: { version: 1 },
         },
         options,

@@ -58,7 +58,7 @@ function snapshotView(value: Snapshot) {
 // browser never decides what an owner may do next.
 function canPay(booking: Booking) {
   return (
-    booking.bookingStatus === "Completed" &&
+    ["Awaiting Payment", "Confirmed", "Completed"].includes(booking.bookingStatus) &&
     (booking.paymentStatus === "Pending" || booking.paymentStatus === "Failed") &&
     !booking.activeAttemptId &&
     !booking.settledAttemptId &&
@@ -69,6 +69,14 @@ function canPay(booking: Booking) {
 function actions(booking: Booking) {
   const result: string[] = [];
   if (booking.bookingStatus === "Pending") result.push("cancel");
+  if (
+    booking.bookingStatus === "Awaiting Payment" &&
+    (booking.paymentStatus === "Pending" || booking.paymentStatus === "Failed") &&
+    !booking.activeAttemptId &&
+    !booking.settledAttemptId &&
+    !booking.reconciliationRequired
+  )
+    result.push("cancel");
   if (canPay(booking)) result.push("checkout", "retry");
   if (booking.bookingStatus === "Completed" && booking.paymentStatus === "Paid") {
     result.push("review");
@@ -217,16 +225,21 @@ export async function list(db: Db, profile: Profile, filters: BookingFilters) {
     throw new ApiError(403, "FORBIDDEN", "This view is for catering managers.");
   if (filters.awaitingPayment) {
     const outstanding = ["Pending", "Failed"];
+    const payableStatuses =
+      filters.view === "requests"
+        ? ["Awaiting Payment", "Confirmed"]
+        : filters.view === "events"
+          ? ["Confirmed", "Completed"]
+          : ["Awaiting Payment", "Confirmed", "Completed"];
     if (
-      filters.view === "requests" ||
-      (filters.bookingStatus && filters.bookingStatus !== "Completed") ||
+      (filters.bookingStatus && !payableStatuses.includes(filters.bookingStatus)) ||
       (filters.paymentStatus && !outstanding.includes(filters.paymentStatus))
     )
-      throw new ApiError(422, "INVALID_FILTERS", "Choose completed bookings with unpaid balances.");
-    query.bookingStatus = "Completed";
+      throw new ApiError(422, "INVALID_FILTERS", "Choose accepted bookings with unpaid balances.");
+    query.bookingStatus = filters.bookingStatus ?? { $in: payableStatuses };
     query.paymentStatus = filters.paymentStatus ?? { $in: outstanding };
   } else if (filters.view === "requests") {
-    const requests = ["Pending", "Confirmed", "Rejected", "Cancelled"];
+    const requests = ["Pending", "Awaiting Payment", "Confirmed", "Rejected", "Cancelled"];
     if (filters.bookingStatus && !requests.includes(filters.bookingStatus))
       throw new ApiError(422, "INVALID_FILTERS", "Choose a request status.");
     query.bookingStatus = filters.bookingStatus ?? { $in: requests };

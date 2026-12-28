@@ -341,10 +341,10 @@ test("creation uses published terms, snapshots survive edits and only one compet
   );
   assert.deepEqual((await create(input)).snapshot, a.snapshot);
   await assert.rejects(create({ ...input, packageVersion: 2 }, "new-key"), /unavailable/);
-  await assert.rejects(transitionBooking(db, a.customerId, a._id, 1, "Confirmed", "deny"));
+  await assert.rejects(transitionBooking(db, a.customerId, a._id, 1, "Awaiting Payment", "deny"));
   const decisions = await Promise.allSettled([
     transitionBooking(db, a.customerId, a._id, 1, "Cancelled", "c"),
-    transitionBooking(db, a.managerId, a._id, 1, "Confirmed", "m"),
+    transitionBooking(db, a.managerId, a._id, 1, "Awaiting Payment", "m"),
   ]);
   assert.equal(decisions.filter((v) => v.status === "fulfilled").length, 1);
   const saved = await collection(db, "bookings").findOne({ _id: a._id });

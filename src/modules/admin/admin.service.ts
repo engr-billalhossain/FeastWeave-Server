@@ -241,7 +241,11 @@ async function requireNoCommitments(db: Db, session: ClientSession, current: Pro
     {
       ...(current.role === "Customer" ? { customerId: id } : { managerId: id }),
       $or: [
-        { bookingStatus: { $in: ["Pending", "Confirmed", "Preparation", "In Progress"] } },
+        {
+          bookingStatus: {
+            $in: ["Pending", "Awaiting Payment", "Confirmed", "Preparation", "In Progress"],
+          },
+        },
         { bookingStatus: "Completed", paymentStatus: { $in: ["Pending", "Failed"] } },
         { reconciliationRequired: true },
       ],
@@ -428,7 +432,14 @@ export function updateManagerAccess(
       const openCommitments = await collection(db, "bookings").countDocuments(
         {
           managerId: id,
-          bookingStatus: { $in: ["Pending", "Confirmed", "Preparation", "In Progress"] },
+          $or: [
+            {
+              bookingStatus: {
+                $in: ["Pending", "Awaiting Payment", "Confirmed", "Preparation", "In Progress"],
+              },
+            },
+            { bookingStatus: "Completed", paymentStatus: { $in: ["Pending", "Failed"] } },
+          ],
         },
         { session },
       );
@@ -513,8 +524,15 @@ export async function listBookings(db: Db, filters: BookingFilters) {
   if (filters.bookingStatus) query.bookingStatus = filters.bookingStatus;
   if (filters.paymentStatus) query.paymentStatus = filters.paymentStatus;
   if (filters.awaitingPayment) {
-    query.bookingStatus = "Completed";
-    query.paymentStatus = { $in: ["Pending", "Failed"] };
+    const payableStatuses = ["Awaiting Payment", "Confirmed", "Completed"];
+    if (
+      (filters.bookingStatus && !payableStatuses.includes(filters.bookingStatus)) ||
+      (filters.paymentStatus && !["Pending", "Failed"].includes(filters.paymentStatus))
+    ) {
+      throw new ApiError(422, "INVALID_FILTERS", "Choose accepted bookings with unpaid balances.");
+    }
+    query.bookingStatus = filters.bookingStatus ?? { $in: payableStatuses };
+    query.paymentStatus = filters.paymentStatus ?? { $in: ["Pending", "Failed"] };
   }
   if (filters.search) {
     const literal = normalizeName(filters.search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
